@@ -2,3 +2,7 @@ bin/
 *.log
 .git/
 testdata/
+._*
+.DS_Store
+.bladedr.env
+scripts/__pycache__/
