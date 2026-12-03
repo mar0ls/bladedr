@@ -3,8 +3,10 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +58,7 @@ type API struct {
 
 	loginLimiter *loginLimiter // per-IP login throttle, initialised by Routes
 	metrics      *metrics      // HTTP metrics collector, initialised by Routes
+	risk         riskCache     // shared risk-model inputs; see risk_cache.go
 }
 
 func (a *API) Routes() http.Handler {
@@ -132,6 +135,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/responses/{id}/reject", a.rejectResponse)
 	mux.HandleFunc("GET /api/v1/risk/stats", a.riskStats)
 	mux.HandleFunc("GET /api/v1/risk/observations", a.riskObservations)
+	mux.HandleFunc("GET /api/v1/risk/export", a.riskExport)
 	// auth + user management
 	mux.HandleFunc("POST /api/v1/login", a.login)
 	mux.HandleFunc("POST /api/v1/logout", a.logout)
@@ -292,6 +296,9 @@ func (a *API) deleteHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// Deleting a host can remove its labelled observations (cascade), which are
+	// training rows for the risk model.
+	a.invalidateRiskCache()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -629,6 +636,7 @@ func (a *API) bulkObservations(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		IDs    []string `json:"ids"`
 		Status string   `json:"status"`
+		Blind  bool     `json:"blind"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -641,7 +649,7 @@ func (a *API) bulkObservations(w http.ResponseWriter, r *http.Request) {
 	}
 	updated := 0
 	for _, id := range body.IDs {
-		if err := a.applyWorkflowStatus(r, id, body.Status); err == nil {
+		if err := a.applyWorkflowStatus(r, id, body.Status, body.Blind); err == nil {
 			updated++
 		}
 	}
@@ -653,6 +661,10 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 		Action  string  `json:"action"`
 		Status  string  `json:"status"`
 		Verdict *string `json:"verdict"`
+		// Blind is true when the analyst did not see the model's priority for this
+		// finding. It is stored with the verdict and is what the agreement report
+		// measures; clients that show the ranking must leave it false.
+		Blind bool `json:"blind"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -666,7 +678,7 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid action")
 			return
 		}
-		if err := a.Store.ApplyObservationAction(r.Context(), r.PathValue("id"), body.Action); err != nil {
+		if err := a.Store.ApplyObservationAction(r.Context(), r.PathValue("id"), body.Action, body.Blind); err != nil {
 			if err == store.ErrDisposition {
 				writeError(w, http.StatusConflict, err.Error())
 			} else {
@@ -674,7 +686,8 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		a.audit(r, "observation.disposition", r.PathValue("id"), "ok", "action="+body.Action)
+		a.audit(r, "observation.disposition", r.PathValue("id"), "ok", "action="+body.Action+" blind="+strconv.FormatBool(body.Blind))
+		a.invalidateRiskCache()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -688,11 +701,12 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid verdict")
 			return
 		}
-		if err := a.Store.SetObservationVerdict(r.Context(), r.PathValue("id"), v); err != nil {
+		if err := a.Store.SetObservationVerdict(r.Context(), r.PathValue("id"), v, body.Blind); err != nil {
 			writeErr(w, err)
 			return
 		}
-		a.audit(r, "observation.verdict", r.PathValue("id"), "ok", "verdict="+v)
+		a.audit(r, "observation.verdict", r.PathValue("id"), "ok", "verdict="+v+" blind="+strconv.FormatBool(body.Blind))
+		a.invalidateRiskCache()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -702,7 +716,7 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid status")
 		return
 	}
-	if err := a.applyWorkflowStatus(r, r.PathValue("id"), body.Status); err != nil {
+	if err := a.applyWorkflowStatus(r, r.PathValue("id"), body.Status, body.Blind); err != nil {
 		if err == store.ErrDisposition {
 			writeError(w, http.StatusConflict, err.Error())
 		} else {
@@ -716,15 +730,18 @@ func (a *API) patchObservation(w http.ResponseWriter, r *http.Request) {
 // --- risk scoring (explainable ML prioritiser; see internal/risk) ---
 
 // Legacy status requests use the same transitions as the disposition controls.
-func (a *API) applyWorkflowStatus(r *http.Request, id, status string) error {
+func (a *API) applyWorkflowStatus(r *http.Request, id, status string, blind bool) error {
 	action := map[string]string{store.ObsOpen: "reopen", store.ObsAcknowledged: "take_ownership", store.ObsResolved: "resolve", store.ObsFalsePositive: "close_false_positive"}[status]
 	if action == "" {
 		return store.ErrDisposition
 	}
-	if err := a.Store.ApplyObservationAction(r.Context(), id, action); err != nil {
+	if err := a.Store.ApplyObservationAction(r.Context(), id, action, blind); err != nil {
 		return err
 	}
-	a.audit(r, "observation.disposition", id, "ok", "action="+action)
+	a.audit(r, "observation.disposition", id, "ok", "action="+action+" blind="+strconv.FormatBool(blind))
+	// A status change can also write the paired verdict (false_positive), so the
+	// risk model must not keep serving a fit that predates it.
+	a.invalidateRiskCache()
 	return nil
 }
 
@@ -737,8 +754,9 @@ const (
 // Best-effort: a missing/unset file yields no records, so the risk model degrades to
 // prod-triage-only training. A malformed file is an error, not silence — a dataset
 // that half-loaded would train the model on an arbitrary prefix of the lab run.
+// The parsed file is cached until its size or mtime changes.
 func (a *API) labDataset() ([]*store.Observation, error) {
-	lab, err := risk.LoadDataset(a.RiskDataset)
+	lab, err := a.cachedLabDataset()
 	if err != nil {
 		slog.Warn("risk dataset unavailable", "path", a.RiskDataset, "error", err)
 	}
@@ -766,38 +784,19 @@ func (a *API) productionRiskLabels(ctx context.Context) ([]*store.Observation, e
 // labelled, balanced, separable data to trust the model — the evidence behind
 // Stats.Trustworthy, not just a score.
 func (a *API) riskStats(w http.ResponseWriter, r *http.Request) {
-	prod, err := a.productionRiskLabels(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	// Load the lab dataset before consulting the stats cache: a rewritten file
+	// invalidates the cached evaluation, while an unchanged one costs one stat(2).
 	lab, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	combined := append(append([]*store.Observation{}, prod...), lab...)
-	labPos, labNeg := 0, 0
-	for _, o := range lab {
-		switch risk.LabelOf(o.Verdict) {
-		case risk.Positive:
-			labPos++
-		case risk.Negative:
-			labNeg++
-		}
+	prod, err := a.cachedRiskLabels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
-	resp := struct {
-		risk.Stats
-		ProdLabeled  int `json:"prod_labeled"`
-		LabPositives int `json:"lab_positives"`
-		LabNegatives int `json:"lab_negatives"`
-	}{
-		Stats:        risk.Evaluate(combined),
-		ProdLabeled:  len(prod),
-		LabPositives: labPos,
-		LabNegatives: labNeg,
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, a.cachedRiskStats(prod, lab))
 }
 
 // riskObservations ranks open observations using production triage and lab labels.
@@ -810,21 +809,17 @@ func (a *API) riskObservations(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	prod, err := a.productionRiskLabels(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	lab, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	train := append(append([]*store.Observation{}, prod...), lab...)
-	if a.RiskAugment {
-		train = risk.Augment(train, 1)
+	prod, err := a.cachedRiskLabels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
-	m := risk.Train(train)
+	m := a.cachedRiskModel(prod, lab)
 	type scored struct {
 		*store.Observation
 		Risk risk.Result `json:"risk"`
@@ -843,6 +838,122 @@ func (a *API) riskObservations(w http.ResponseWriter, r *http.Request) {
 		return out[i].ID > out[j].ID
 	})
 	writeJSON(w, http.StatusOK, out)
+}
+
+// riskExportRow is one labelled observation as an offline benchmark sees it. The
+// features are exactly risk.Features' production vector, and the group is the
+// same validation group Evaluate uses, so an offline grouped split is comparable
+// with /risk/stats instead of merely looking similar.
+type riskExportRow struct {
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	VerdictBlind bool     `json:"verdict_blind"`
+	RuleID       string   `json:"rule_id"`
+	Title        string   `json:"title"`
+	Category     string   `json:"category"`
+	Severity     string   `json:"severity"`
+	Score        int      `json:"score"`
+	Mitre        []string `json:"mitre,omitempty"`
+	Source       string   `json:"source"`
+	HostID       string   `json:"host_id,omitempty"`
+	Group        string   `json:"group"`
+	Features     []string `json:"features"`
+}
+
+// riskExport streams the labelled corpus as JSONL for offline experiments
+// (scripts/risk_benchmark.py and any Hugging Face model the operator wants to
+// try). It deliberately omits evidence: the model is trained on structural
+// features, and raw evidence adds sensitive host detail a benchmark does not need.
+func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
+	lab, err := a.labDataset()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
+		return
+	}
+	prod, err := a.cachedRiskLabels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rows := make([]riskExportRow, 0, len(prod)+len(lab))
+	appendRow := func(o *store.Observation) {
+		if risk.LabelOf(o.Verdict) == risk.Unlabeled {
+			return
+		}
+		group := risk.GroupKey(o)
+		if group == "" {
+			group = "row:" + o.ID
+		}
+		rows = append(rows, riskExportRow{
+			ID: o.ID, Label: o.Verdict, VerdictBlind: o.VerdictBlind,
+			RuleID: o.RuleID, Title: o.Title, Category: o.Category, Severity: o.Severity,
+			Score: o.Score, Mitre: o.Mitre, Source: o.Source, HostID: o.HostID,
+			Group: group, Features: risk.Features(o),
+		})
+	}
+	for _, o := range prod {
+		appendRow(o)
+	}
+	for _, o := range lab {
+		appendRow(o)
+	}
+	redact, _ := strconv.ParseBool(r.URL.Query().Get("redact"))
+	if redact {
+		for i := range rows {
+			rows[i] = redactRiskRow(rows[i])
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Group != rows[j].Group {
+			return rows[i].Group < rows[j].Group
+		}
+		if rows[i].RuleID != rows[j].RuleID {
+			return rows[i].RuleID < rows[j].RuleID
+		}
+		return rows[i].ID < rows[j].ID
+	})
+
+	filename := "bladedr-risk-export.jsonl"
+	if redact {
+		filename = "bladedr-risk-export-redacted.jsonl"
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	enc := json.NewEncoder(w)
+	for _, row := range rows {
+		if err := enc.Encode(row); err != nil {
+			return // client went away; the audit below would be noise
+		}
+	}
+	a.audit(r, "risk.export", "", "ok", fmt.Sprintf("rows=%d redacted=%t", len(rows), redact))
+}
+
+// exportHash is a stable, domain-separated identifier. It keeps grouping and rule
+// tokens consistent inside a redacted export without carrying the original value.
+func exportHash(kind, value string) string {
+	sum := sha256.Sum256([]byte(kind + "\x00" + value))
+	return hex.EncodeToString(sum[:8])
+}
+
+// redactRiskRow removes the identifiers an analyst may not want to share while
+// preserving everything the offline benchmark needs: labels, rule-derived feature
+// tokens (hashed consistently), grouping and the structural shape tokens.
+func redactRiskRow(row riskExportRow) riskExportRow {
+	row.ID = exportHash("id", row.ID)
+	row.RuleID = exportHash("rule", row.RuleID)
+	row.Group = exportHash("group", row.Group)
+	row.HostID = ""
+	row.Title = ""
+	features := make([]string, len(row.Features))
+	for i, f := range row.Features {
+		if id, ok := strings.CutPrefix(f, "rule:"); ok {
+			features[i] = "rule:" + exportHash("rule", id)
+		} else {
+			features[i] = f
+		}
+	}
+	row.Features = features
+	return row
 }
 
 // hostSensor enables (deploys Tetragon + the sensor over SSH) or disables the eBPF
@@ -1437,6 +1548,8 @@ func (a *API) runRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "retention.run", "", "ok", fmt.Sprintf("observations=%d scans=%d audit=%d archive=%d", result.Observations, result.Scans, result.Audit, result.Archive))
+	// Archived observations may include labelled training rows.
+	a.invalidateRiskCache()
 	writeJSON(w, http.StatusOK, result)
 }
 
