@@ -118,12 +118,14 @@ func collectExecutionEvidence(base, exe string) *ProcessExecutionEvidence {
 		}
 	}
 	after, statErr := f.Stat()
-	current, currentErr := os.Stat(base + "/exe")
 	endTicks, endParent, _, identityErr := processIdentity(base)
 	link, linkErr := os.Readlink(base + "/exe")
-	e.Stable = statErr == nil && currentErr == nil && identityErr == nil && linkErr == nil &&
+	// Compare the open descriptor's inode, not a fresh resolve of /proc/PID/exe:
+	// some kernels resolve that magic link back to /proc/PID/exe once the backing
+	// file is gone, which would look like a different file.
+	e.Stable = statErr == nil && identityErr == nil && linkErr == nil &&
 		ticks == endTicks && parent == endParent && strings.TrimSuffix(link, " (deleted)") == exe &&
-		os.SameFile(before, current) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+		os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 	if !e.Stable {
 		e.SHA256 = ""
 		fail("process or executable changed during collection")
