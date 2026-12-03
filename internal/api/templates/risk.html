@@ -1,0 +1,114 @@
+{{define "content"}}
+<h1>Risk queue</h1>
+<div class="card">
+  <form class="toolbar" method="get" action="/ui/risk">
+    <input type="search" name="q" value="{{.Filter.Q}}" placeholder="🔍 evidence, title, rule…">
+    <select name="severity">
+      <option value="">severity: any</option>
+      {{range .Severities}}<option value="{{.}}"{{if eq . $.Filter.Severity}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+    <select name="host">
+      <option value="">host: any</option>
+      {{range .HostList}}<option value="{{.ID}}"{{if eq .ID $.Filter.Host}} selected{{end}}>{{.Display}}</option>{{end}}
+    </select>
+    <button class="primary" type="submit">Filter</button>
+    <span class="pill">{{len .Ranked}} ranked · {{len .Blind}} blind</span>
+  </form>
+</div>
+
+{{if not .ModelTrained}}
+<div class="card">
+  <span class="muted">The model is not trained yet, so the order below falls back to each rule's
+  static score. The blind sample still applies and still feeds the agreement report.</span>
+</div>
+{{end}}
+
+<div class="card">
+  <div class="toolbar" style="margin-bottom:.7rem">
+    <b>Ranked by model priority</b>
+    <span class="faint">Verdicts here are recorded as ranked (blind=false).</span>
+  </div>
+  {{if .Ranked}}
+  <table>
+    <thead><tr><th>risk</th><th>sev</th><th>rule</th><th>mitre</th><th>host</th><th>evidence</th><th>seen</th><th>triage</th></tr></thead>
+    <tbody>
+    {{range .Ranked}}
+      <tr id="row-{{.ID}}">
+        <td><b>{{.Priority}}</b><div class="faint">{{printf "%.0f" .Prob}}%</div>
+          {{range .Top}}<div class="faint" style="font-family:var(--mono)">{{.Feature}} {{printf "%+.2f" .Weight}}</div>{{end}}</td>
+        <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
+        <td><b>{{.RuleID}}</b>{{if gt .Count 1}} <span class="count">×{{.Count}}</span>{{end}}<div class="faint">{{.Title}}</div></td>
+        <td>{{range .Mitre}}<a class="tag" href="{{mitreURL .}}" target="_blank" rel="noopener">{{.}}</a>{{end}}</td>
+        <td>{{.Hostname}}</td>
+        <td class="ev">{{.EvidenceStr}}</td>
+        <td class="muted">{{.LastSeenStr}}</td>
+        <td class="act">
+          <button onclick="riskAction('{{.ID}}','take_ownership',false)">Take ownership</button>
+          {{if eq .Verdict "true_positive"}}
+          <button onclick="riskAction('{{.ID}}','resolve',false)">Resolved after remediation</button>
+          {{else}}
+          <button onclick="riskAction('{{.ID}}','confirm_finding',false)">Confirm finding</button>
+          {{end}}
+          <button onclick="riskAction('{{.ID}}','close_false_positive',false)">Close as FP</button>
+          <button onclick="riskAction('{{.ID}}','close_inconclusive',false)">Close inconclusive</button>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <div class="empty">No ranked findings match the filter.</div>
+  {{end}}
+</div>
+
+<div class="card">
+  <div class="toolbar" style="margin-bottom:.7rem">
+    <b>Blind review sample</b>
+    <span class="pill">{{len .Blind}}</span>
+    <span class="faint">Priority hidden on purpose. Verdicts here are recorded blind and are the
+    unbiased part of the agreement report.</span>
+  </div>
+  {{if .Blind}}
+  <table>
+    <thead><tr><th>risk</th><th>sev</th><th>rule</th><th>mitre</th><th>host</th><th>evidence</th><th>seen</th><th>triage</th></tr></thead>
+    <tbody>
+    {{range .Blind}}
+      <tr id="row-{{.ID}}">
+        <td><span class="pill">blind</span></td>
+        <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
+        <td><b>{{.RuleID}}</b>{{if gt .Count 1}} <span class="count">×{{.Count}}</span>{{end}}<div class="faint">{{.Title}}</div></td>
+        <td>{{range .Mitre}}<a class="tag" href="{{mitreURL .}}" target="_blank" rel="noopener">{{.}}</a>{{end}}</td>
+        <td>{{.Hostname}}</td>
+        <td class="ev">{{.EvidenceStr}}</td>
+        <td class="muted">{{.LastSeenStr}}</td>
+        <td class="act">
+          <button onclick="riskAction('{{.ID}}','take_ownership',true)">Take ownership</button>
+          {{if eq .Verdict "true_positive"}}
+          <button onclick="riskAction('{{.ID}}','resolve',true)">Resolved after remediation</button>
+          {{else}}
+          <button onclick="riskAction('{{.ID}}','confirm_finding',true)">Confirm finding</button>
+          {{end}}
+          <button onclick="riskAction('{{.ID}}','close_false_positive',true)">Close as FP</button>
+          <button onclick="riskAction('{{.ID}}','close_inconclusive',true)">Close inconclusive</button>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <div class="empty">No blind findings in this filter.</div>
+  {{end}}
+</div>
+
+<script>
+function riskAction(id, action, blind){
+  if(action === 'resolve' && !confirm('Confirm that remediation has been completed.')) return;
+  fetch('/api/v1/observations/'+id, {
+    method:'PATCH', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action: action, blind: blind})
+  }).then(function(r){
+    if(r.ok){ location.reload(); } else { alert('triage failed: HTTP '+r.status); }
+  });
+}
+</script>
+{{end}}

@@ -24,7 +24,7 @@
 {{if .Rows}}
 <div class="toolbar" style="margin-bottom:.7rem">
   <span class="muted" id="selcount">0 selected</span>
-  <span class="faint">Bulk triage — FP also labels; resolution requires confirmed findings</span>
+  <span class="faint">Bulk triage — FP also labels; resolution requires confirmed findings. Verdicts here are recorded blind: this page does not show the ML priority.</span>
   <select id="bulkstatus">
     <option value="acknowledged">acknowledge</option>
     <option value="resolved">resolve</option>
@@ -75,14 +75,14 @@
 
 <script>
 function assess(id, verdict){
-  fetch('/api/v1/observations/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({verdict:verdict})})
+  fetch('/api/v1/observations/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({verdict:verdict,blind:true})})
   .then(function(r){if(r.ok){location.reload();}else{alert('assessment failed: HTTP '+r.status);}});
 }
 function disposition(id, action){
   if(action === 'resolve' && !confirm('Confirm that remediation has been completed.')) return;
   fetch('/api/v1/observations/'+id, {
     method:'PATCH', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({action: action})
+    body: JSON.stringify({action: action, blind: true})
   }).then(function(r){
     if(r.ok){ location.reload(); } else { alert('triage failed: HTTP '+r.status); }
   });
@@ -97,7 +97,7 @@ function bulkApply(){
   if(!confirm('Set '+ids.length+' finding(s) to "'+status+'"?')) return;
   fetch('/api/v1/observations/bulk', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ids: ids, status: status})
+    body: JSON.stringify({ids: ids, status: status, blind: true})
   }).then(function(r){ return r.json(); })
     .then(function(d){ if(d.updated !== ids.length){ alert('Updated '+d.updated+' of '+ids.length+'. Unconfirmed findings cannot be resolved.'); } location.reload(); })
     .catch(function(){ alert('bulk action failed'); });
