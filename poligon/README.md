@@ -240,6 +240,11 @@ directory class, moved the full-model figure from 0.652 to 0.740 on the set this
 first measured on. With them gone, `rule:` is the only rule-identity token,
 so dropping it is a real ablation, which it was not while the metadata was still there.
 
+The same run also fits a class-weighted L2 logistic regression over the identical
+folds, seeds and metrics and prints it next to Naive Bayes. Neither figure is an
+acceptance result: this is a challenger report, and production scoring stays on
+Naive Bayes until fleet labels — which the range cannot supply — validate a switch.
+
 The last row should not be read as "delete the rule feature". It says rule identity is noise
 *here*, where a rule carries about two rows on average and its identity is close to a row id.
 In a deployment where an operator has triaged one rule fifty times, that same token is the

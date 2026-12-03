@@ -3,6 +3,7 @@ package api
 import (
 	"embed"
 	"fmt"
+	"hash/fnv"
 	"html/template"
 	"net/http"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"bladedr/internal/risk"
 	"bladedr/internal/rules"
 	"bladedr/internal/sensor"
 	"bladedr/internal/store"
@@ -43,6 +45,7 @@ func uiTemplate(page string) *template.Template {
 var (
 	tmplDashboard    = uiTemplate("dashboard.html")
 	tmplObservations = uiTemplate("observations.html")
+	tmplRisk         = uiTemplate("risk.html")
 	tmplHosts        = uiTemplate("hosts.html")
 	tmplEditHost     = uiTemplate("edit-host.html")
 	tmplSchedules    = uiTemplate("schedules.html")
@@ -167,6 +170,7 @@ func (a *API) registerUI(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /ui/dashboard", a.uiDashboard)
 	mux.HandleFunc("GET /ui/observations", a.uiObservations)
+	mux.HandleFunc("GET /ui/risk", a.uiRisk)
 	mux.HandleFunc("GET /ui/hosts", a.uiHosts)
 	mux.HandleFunc("POST /ui/hosts", a.uiAddHost)
 	mux.HandleFunc("GET /ui/hosts/{id}/edit", a.uiEditHostForm)
@@ -637,6 +641,114 @@ func (a *API) uiObservations(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	render(w, r, tmplObservations, data)
+}
+
+type riskRow struct {
+	*store.Observation
+	Hostname    string
+	EvidenceStr string
+	LastSeenStr string
+	Priority    int
+	Prob        float64
+	Trained     bool
+	Blind       bool
+	Top         []risk.Contribution
+}
+
+// blindSample marks a stable 1-in-5 subset. On the ranked page those rows hide the
+// priority and their verdicts are submitted with blind=true, so the agreement report
+// keeps an unbiased sample even though the rest of the queue is ordered by the model.
+func blindSample(id string) bool {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return h.Sum32()%5 == 0
+}
+
+// uiRisk renders the model-ranked queue. Blind rows live in a separate table, not
+// interspersed at their ranked position, because a row's place in the list would
+// leak the very priority the blind sample is meant to hide.
+func (a *API) uiRisk(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.ObservationFilter{
+		Status:   store.ObsOpen,
+		HostID:   q.Get("host"),
+		Severity: q.Get("severity"),
+		Query:    q.Get("q"),
+		Limit:    200,
+	}
+	obs, err := a.Store.ListObservations(r.Context(), f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	lab, err := a.labDataset()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
+		return
+	}
+	prod, err := a.cachedRiskLabels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	model := a.cachedRiskModel(prod, lab)
+
+	hosts, _ := a.Store.ListHosts(r.Context())
+	byID := map[string]*store.Host{}
+	for _, h := range hosts {
+		byID[h.ID] = h
+	}
+	var ranked, blind []riskRow
+	for _, o := range obs {
+		res := model.Score(o)
+		row := riskRow{
+			Observation: o,
+			Hostname:    hostDisplay(byID[o.HostID]),
+			EvidenceStr: evidenceString(o.Evidence),
+			LastSeenStr: humanTime(o.LastSeen),
+			Priority:    res.Priority,
+			Prob:        res.Prob,
+			Trained:     res.Trained,
+			Top:         res.Top,
+		}
+		if blindSample(o.ID) {
+			row.Blind = true
+			blind = append(blind, row)
+		} else {
+			ranked = append(ranked, row)
+		}
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].Priority != ranked[j].Priority {
+			return ranked[i].Priority > ranked[j].Priority
+		}
+		if !ranked[i].LastSeen.Equal(ranked[j].LastSeen) {
+			return ranked[i].LastSeen.After(ranked[j].LastSeen)
+		}
+		return ranked[i].ID > ranked[j].ID
+	})
+	// The blind sample is ordered by ID, not priority or recency: its order must not
+	// tell the analyst anything about the score it is hiding.
+	sort.Slice(blind, func(i, j int) bool { return blind[i].ID < blind[j].ID })
+
+	type hostOpt struct{ ID, Display string }
+	hostOpts := make([]hostOpt, 0, len(hosts))
+	for _, h := range hosts {
+		hostOpts = append(hostOpts, hostOpt{ID: h.ID, Display: hostDisplay(h)})
+	}
+	data := map[string]any{
+		"Title":        "risk",
+		"Nav":          "risk",
+		"Ranked":       ranked,
+		"Blind":        blind,
+		"ModelTrained": model.Trained(),
+		"HostList":     hostOpts,
+		"Severities":   []string{"critical", "high", "medium", "low"},
+		"Filter": map[string]string{
+			"Q": f.Query, "Severity": f.Severity, "Host": f.HostID,
+		},
+	}
+	render(w, r, tmplRisk, data)
 }
 
 type hostRow struct {

@@ -22,6 +22,10 @@ coverage.html
 /poligon/dataset-*.jsonl
 /poligon/scenes-*.jsonl
 
+# Offline risk exports (scripts/risk_benchmark.py) and Python caches
+risk-export*.jsonl
+__pycache__/
+
 
 TELEMETRY.md
 

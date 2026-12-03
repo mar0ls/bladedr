@@ -123,7 +123,7 @@ func contractObservationVerdict(t *testing.T, ctx context.Context, s Store) {
 	if len(rows) != 0 {
 		t.Fatal("ack must not label")
 	}
-	if err := s.SetObservationVerdict(ctx, o.ID, "true_positive"); err != nil {
+	if err := s.SetObservationVerdict(ctx, o.ID, "true_positive", false); err != nil {
 		t.Fatal(err)
 	}
 	mustObs(t, ctx, s, h.ID, "assessment", time.Now())
@@ -138,7 +138,7 @@ func contractObservationVerdict(t *testing.T, ctx context.Context, s Store) {
 	if err != nil || len(rows) != 1 {
 		t.Fatal("verdict filter failed", err)
 	}
-	if err := s.SetObservationVerdict(ctx, o.ID, "invalid"); err == nil {
+	if err := s.SetObservationVerdict(ctx, o.ID, "invalid", false); err == nil {
 		t.Fatal("invalid verdict accepted")
 	}
 	for _, tc := range []struct{ action, status, verdict string }{
@@ -148,7 +148,7 @@ func contractObservationVerdict(t *testing.T, ctx context.Context, s Store) {
 		{"resolve", ObsResolved, "true_positive"},
 		{"close_inconclusive", ObsResolved, "unknown"},
 	} {
-		if err := s.ApplyObservationAction(ctx, o.ID, tc.action); err != nil {
+		if err := s.ApplyObservationAction(ctx, o.ID, tc.action, false); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.GetObservation(ctx, o.ID)
@@ -156,11 +156,33 @@ func contractObservationVerdict(t *testing.T, ctx context.Context, s Store) {
 			t.Fatalf("%s: %+v %v", tc.action, got, err)
 		}
 	}
-	if err := s.ApplyObservationAction(ctx, o.ID, "resolve"); err != ErrDisposition {
+	if err := s.ApplyObservationAction(ctx, o.ID, "resolve", false); err != ErrDisposition {
 		t.Fatal("unconfirmed resolution accepted", err)
 	}
-	if err := s.ApplyObservationAction(ctx, o.ID, "invalid"); err != ErrDisposition {
+	if err := s.ApplyObservationAction(ctx, o.ID, "invalid", false); err != ErrDisposition {
 		t.Fatal("invalid action accepted", err)
+	}
+
+	// Blind provenance travels with the verdict. A status-only action must not
+	// relabel how an existing verdict was produced; an action that writes a verdict
+	// records the flag passed with it.
+	if err := s.SetObservationVerdict(ctx, o.ID, "true_positive", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetObservation(ctx, o.ID); err != nil || !got.VerdictBlind {
+		t.Fatalf("blind verdict not persisted: %+v %v", got, err)
+	}
+	if err := s.ApplyObservationAction(ctx, o.ID, "reopen", false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetObservation(ctx, o.ID); err != nil || !got.VerdictBlind {
+		t.Fatalf("status-only action changed verdict provenance: %+v %v", got, err)
+	}
+	if err := s.ApplyObservationAction(ctx, o.ID, "close_false_positive", false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetObservation(ctx, o.ID); err != nil || got.VerdictBlind {
+		t.Fatalf("action did not record non-blind verdict: %+v %v", got, err)
 	}
 }
 
@@ -861,7 +883,7 @@ func contractReopenOnReturn(t *testing.T, ctx context.Context, s Store) {
 	}
 	closeFP := func(o *Observation) {
 		t.Helper()
-		if err := s.ApplyObservationAction(ctx, o.ID, "close_false_positive"); err != nil {
+		if err := s.ApplyObservationAction(ctx, o.ID, "close_false_positive", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -874,7 +896,9 @@ func contractReopenOnReturn(t *testing.T, ctx context.Context, s Store) {
 	}
 
 	// Vanished, and came back: the scan in between did not see it, so it reopens, keeping the
-	// verdict and the count.
+	// verdict and the count. The missing scan must be clearly after the last sighting; a
+	// scan milliseconds later is within the clock-skew tolerance (see reopenClockSkew).
+	time.Sleep(reopenClockSkew + 500*time.Millisecond)
 	newScan() // a completed scan without the finding
 	pause()
 	got := seen(newScan(), "fp")
@@ -896,7 +920,7 @@ func contractReopenOnReturn(t *testing.T, ctx context.Context, s Store) {
 
 	// Only closed findings reopen: one a person is working stays as it is.
 	owned := seen(newScan(), "owned")
-	if err := s.ApplyObservationAction(ctx, owned.ID, "confirm_finding"); err != nil {
+	if err := s.ApplyObservationAction(ctx, owned.ID, "confirm_finding", false); err != nil {
 		t.Fatal(err)
 	}
 	newScan()
@@ -907,12 +931,13 @@ func contractReopenOnReturn(t *testing.T, ctx context.Context, s Store) {
 
 	// A resolved finding that comes back is recurrence after remediation.
 	fixed := seen(newScan(), "fixed")
-	if err := s.ApplyObservationAction(ctx, fixed.ID, "confirm_finding"); err != nil {
+	if err := s.ApplyObservationAction(ctx, fixed.ID, "confirm_finding", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApplyObservationAction(ctx, fixed.ID, "resolve"); err != nil {
+	if err := s.ApplyObservationAction(ctx, fixed.ID, "resolve", false); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(reopenClockSkew + 500*time.Millisecond)
 	newScan()
 	pause()
 	if got := seen(newScan(), "fixed"); got.Status != ObsOpen || got.Verdict != "true_positive" {

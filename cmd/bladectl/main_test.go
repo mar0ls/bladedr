@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +30,40 @@ func TestClientAddsBearerAndFormatsJSON(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"ok": true`) {
 		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestRiskExportStreamsAndWritesPrivateFile(t *testing.T) {
+	const body = "{\"label\":\"true_positive\"}\n{\"label\":\"false_positive\"}\n"
+	c := &client{base: "https://control.example", token: "secret", http: &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/api/v1/risk/export" || r.Method != http.MethodGet {
+				t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			}
+			if r.URL.Query().Get("redact") != "true" {
+				t.Errorf("redact query = %q, want true", r.URL.Query().Get("redact"))
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		}),
+	}}
+	var out bytes.Buffer
+	if err := riskCmd(c, []string{"export", "--redact"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != body {
+		t.Fatalf("stdout export = %q", out.String())
+	}
+
+	path := filepath.Join(t.TempDir(), "risk.jsonl")
+	if err := riskCmd(c, []string{"export", "--redact", "--out", path}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("export mode = %#o, want 0600", info.Mode().Perm())
 	}
 }
 

@@ -131,16 +131,20 @@ paths:
     get: {operationId: getObservation, responses: {'200': {description: Observation, content: {application/json: {schema: {$ref: '#/components/schemas/Observation'}}}}}}
     patch:
       operationId: triageObservation
-      description: Status aliases use disposition transitions. false_positive also writes a negative verdict; resolved requires a positive verdict. Open and acknowledged preserve assessment.
+      description: >-
+        Status aliases use disposition transitions. false_positive also writes a negative verdict;
+        resolved requires a positive verdict. Open and acknowledged preserve assessment. Set blind
+        to true only when the analyst did not see the model's priority; the flag is stored with the
+        verdict and defines the agreement sample in /risk/stats.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               oneOf:
-                - {type: object, required: [action], additionalProperties: false, properties: {action: {type: string, enum: [take_ownership, confirm_finding, close_false_positive, resolve, close_inconclusive, reopen]}}}
-                - {type: object, required: [status], additionalProperties: false, properties: {status: {$ref: '#/components/schemas/ObservationStatus'}}}
-                - {type: object, required: [verdict], additionalProperties: false, properties: {verdict: {type: string, enum: [unknown, true_positive, false_positive]}}}
+                - {type: object, required: [action], additionalProperties: false, properties: {action: {type: string, enum: [take_ownership, confirm_finding, close_false_positive, resolve, close_inconclusive, reopen]}, blind: {type: boolean}}}
+                - {type: object, required: [status], additionalProperties: false, properties: {status: {$ref: '#/components/schemas/ObservationStatus'}, blind: {type: boolean}}}
+                - {type: object, required: [verdict], additionalProperties: false, properties: {verdict: {type: string, enum: [unknown, true_positive, false_positive]}, blind: {type: boolean}}}
       responses:
         '204': {description: Action applied atomically or independent status/verdict updated}
         '409': {description: Remediation resolution requires a true_positive verdict}
@@ -203,6 +207,22 @@ paths:
     get: {operationId: getRiskStats, responses: {'200': {description: Risk-model validation statistics}}}
   /api/v1/risk/observations:
     get: {operationId: listRiskRankedObservations, responses: {'200': {description: Risk-ranked findings}}}
+  /api/v1/risk/export:
+    get:
+      operationId: exportRiskDataset
+      description: >-
+        Admin-only JSONL export of the labelled corpus: production feature tokens and the
+        validation group Evaluate uses, with no raw evidence. Intended for offline benchmarks;
+        see docs/risk-benchmark.md. redact=true hashes ids, rule ids and groups consistently
+        and blanks host_id/title.
+      parameters:
+        - {name: redact, in: query, schema: {type: boolean}}
+      responses:
+        '200':
+          description: One JSON object per line
+          content:
+            application/x-ndjson:
+              schema: {type: string}
   /api/v1/users:
     get: {operationId: listUsers, responses: {'200': {description: Users}}}
     post: {operationId: createUser, requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: User created}}}

@@ -259,28 +259,39 @@ type Scan struct {
 }
 
 type Observation struct {
-	ID        string         `json:"id"`
-	HostID    string         `json:"host_id"`
-	ScanID    string         `json:"scan_id,omitempty"`
-	Source    string         `json:"source"`
-	RuleID    string         `json:"rule_id"`
-	Category  string         `json:"category"`
-	Title     string         `json:"title"`
-	Severity  string         `json:"severity"`
-	Score     int            `json:"score"`
-	Mitre     []string       `json:"mitre,omitempty"`
-	Evidence  map[string]any `json:"evidence,omitempty"`
-	DedupKey  string         `json:"dedup_key"`
-	Status    string         `json:"status"`
-	Verdict   string         `json:"verdict"`
-	FirstSeen time.Time      `json:"first_seen"`
-	LastSeen  time.Time      `json:"last_seen"`
-	Count     int            `json:"count"`
+	ID       string         `json:"id"`
+	HostID   string         `json:"host_id"`
+	ScanID   string         `json:"scan_id,omitempty"`
+	Source   string         `json:"source"`
+	RuleID   string         `json:"rule_id"`
+	Category string         `json:"category"`
+	Title    string         `json:"title"`
+	Severity string         `json:"severity"`
+	Score    int            `json:"score"`
+	Mitre    []string       `json:"mitre,omitempty"`
+	Evidence map[string]any `json:"evidence,omitempty"`
+	DedupKey string         `json:"dedup_key"`
+	Status   string         `json:"status"`
+	Verdict  string         `json:"verdict"`
+	// VerdictBlind records that the verdict was made without the model's priority
+	// in front of the analyst. Agreement measured on blind verdicts is the only
+	// part of the evaluation that is not the model grading a queue it ordered.
+	VerdictBlind bool      `json:"verdict_blind,omitempty"`
+	FirstSeen    time.Time `json:"first_seen"`
+	LastSeen     time.Time `json:"last_seen"`
+	Count        int       `json:"count"`
 }
 
 // DefaultReopenAfter is how long a closed finding (false_positive or resolved) must go
 // unseen before its return reopens it. See Observation re-detection in UpsertObservation.
 const DefaultReopenAfter = 24 * time.Hour
+
+// reopenClockSkew absorbs the difference between the application clock that stamps
+// a scan's started_at and the database clock that stamps an observation's last_seen.
+// Without it, a scan created milliseconds before the observation can compare as
+// "after" it on a skewed clock and reopen a finding that never disappeared. Scans
+// are minutes apart in production, so one second cannot hide a real absence.
+const reopenClockSkew = time.Second
 
 // reopens reports whether a re-detected finding should go back to open: it was closed,
 // the last scan that saw it was at least window ago, and — decided by the caller, who
@@ -472,8 +483,8 @@ type Store interface {
 	ListObservations(ctx context.Context, f ObservationFilter) ([]*Observation, error)
 	GetObservation(ctx context.Context, id string) (*Observation, error)
 	SetObservationStatus(ctx context.Context, id, status string) error
-	SetObservationVerdict(ctx context.Context, id, verdict string) error
-	ApplyObservationAction(ctx context.Context, id, action string) error
+	SetObservationVerdict(ctx context.Context, id, verdict string, blind bool) error
+	ApplyObservationAction(ctx context.Context, id, action string, blind bool) error
 
 	CreateExportTarget(ctx context.Context, target *ExportTarget) error
 	GetExportTarget(ctx context.Context, id string) (*ExportTarget, error)

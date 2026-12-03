@@ -59,6 +59,8 @@ func run(args []string, out, errOut io.Writer) error {
 		return findings(c, args[1:], out, errOut)
 	case "responses":
 		return responses(c, args[1:], out, errOut)
+	case "risk":
+		return riskCmd(c, args[1:], out, errOut)
 	default:
 		usage(errOut)
 		return fmt.Errorf("unknown command %q", args[0])
@@ -246,6 +248,29 @@ func responses(c *client, args []string, out, errOut io.Writer) error {
 	}
 }
 
+// download streams a non-JSON response (the NDJSON risk export) to out without
+// buffering the whole body or guessing whether it parses as one JSON value.
+func (c *client) download(path string, out io.Writer) error {
+	req, err := http.NewRequest(http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return err
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	_, err = io.Copy(out, resp.Body)
+	return err
+}
+
 func (c *client) request(method, path string, body any, out io.Writer) error {
 	var reader io.Reader
 	if body != nil {
@@ -291,8 +316,43 @@ func (c *client) request(method, path string, body any, out io.Writer) error {
 	return err
 }
 
+// riskCmd exports the labelled training corpus for the offline benchmark in
+// scripts/risk_benchmark.py. Admin token required; the file is written 0600.
+func riskCmd(c *client, args []string, out, errOut io.Writer) error {
+	if len(args) == 0 || args[0] != "export" {
+		return errors.New("risk subcommand required: export")
+	}
+	fs := flag.NewFlagSet("risk export", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	outPath := fs.String("out", "-", `write JSONL to FILE ("-" for stdout)`)
+	redact := fs.Bool("redact", false, "hash host, scan, rule and group identifiers consistently")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	path := "/api/v1/risk/export"
+	if *redact {
+		path += "?redact=true"
+	}
+	if *outPath == "-" {
+		return c.download(path, out)
+	}
+	f, err := os.OpenFile(*outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := c.download(path, f); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(errOut, "wrote %s\n", *outPath)
+	return nil
+}
+
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: bladectl [--server URL] [--token TOKEN] <version|login|hosts|scans|findings|responses> ...")
+	fmt.Fprintln(w, "usage: bladectl [--server URL] [--token TOKEN] <version|login|hosts|scans|findings|responses|risk> ...")
 }
 
 func env(key, fallback string) string {

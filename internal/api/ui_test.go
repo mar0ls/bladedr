@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -22,12 +23,74 @@ func TestUIPagesRender(t *testing.T) {
 	_, _ = a.Store.UpsertObservation(ctx, &store.Observation{HostID: "h1", RuleID: "r", DedupKey: "k", Severity: "high", Source: "probe", Title: "finding"})
 
 	for _, p := range []string{
-		"/ui/dashboard", "/ui/observations", "/ui/hosts", "/ui/schedules",
+		"/ui/dashboard", "/ui/observations", "/ui/risk", "/ui/hosts", "/ui/schedules",
 		"/ui/rules", "/ui/policies", "/ui/users", "/ui/audit",
 	} {
 		if w := do(a, "GET", p, admin, nil); w.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200", p, w.Code)
 		}
+	}
+}
+
+// The blind sample is stable for a given finding and covers only part of the queue;
+// a page that hid every priority would be the unranked Findings view again.
+func TestBlindSampleIsStableAndSelective(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		id := fmt.Sprintf("id-%d", i)
+		first, second := blindSample(id), blindSample(id)
+		if first != second {
+			t.Fatalf("blindSample(%q) is not deterministic", id)
+		}
+	}
+	blind, ranked := 0, 0
+	for i := 0; i < 1000; i++ {
+		if blindSample(fmt.Sprintf("id-%d", i)) {
+			blind++
+		} else {
+			ranked++
+		}
+	}
+	if blind == 0 || ranked == 0 {
+		t.Fatalf("blind sample = %d blind, %d ranked; both sections must occur", blind, ranked)
+	}
+}
+
+// Blind rows must submit blind=true and ranked rows blind=false, and the blind row
+// must not show a priority.
+func TestRiskPageSeparatesBlindRows(t *testing.T) {
+	a, tok := newTestAPI(t)
+	ctx := context.Background()
+	var blindID, rankedID string
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("obs-%d", i)
+		if blindSample(id) {
+			if blindID == "" {
+				blindID = id
+			}
+		} else if rankedID == "" {
+			rankedID = id
+		}
+		if blindID != "" && rankedID != "" {
+			break
+		}
+	}
+	for _, o := range []*store.Observation{
+		{ID: blindID, RuleID: "rule-blind", DedupKey: "blind", Status: store.ObsOpen, Severity: "high", Source: store.SourceEBPFSensor},
+		{ID: rankedID, RuleID: "rule-ranked", DedupKey: "ranked", Status: store.ObsOpen, Severity: "high", Source: store.SourceEBPFSensor},
+	} {
+		if _, err := a.Store.UpsertObservation(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := do(a, "GET", "/ui/risk", tok[store.RoleAdmin], nil).Body.String()
+	if !strings.Contains(body, "rule-blind") || !strings.Contains(body, "rule-ranked") {
+		t.Fatalf("risk page missing seeded findings")
+	}
+	if !strings.Contains(body, "riskAction('"+blindID+"','take_ownership',true)") {
+		t.Fatalf("blind row does not submit blind=true")
+	}
+	if !strings.Contains(body, "riskAction('"+rankedID+"','take_ownership',false)") {
+		t.Fatalf("ranked row does not submit blind=false")
 	}
 }
 
