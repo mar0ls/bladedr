@@ -746,7 +746,10 @@ func (m *Memory) absentFromPreviousScanLocked(lastSeen time.Time, hostID, curren
 			prev = s.StartedAt
 		}
 	}
-	return !prev.IsZero() && lastSeen.Before(prev)
+	// Require the previous scan to be clearly after the last sighting. Both times
+	// come from Go here, but the same tolerance keeps memory and Postgres semantics
+	// identical and covers a caller-supplied clock.
+	return !prev.IsZero() && lastSeen.Add(reopenClockSkew).Before(prev)
 }
 
 func (m *Memory) enqueueExportsLocked(observationID string, now time.Time) {
@@ -828,7 +831,7 @@ func (m *Memory) SetObservationStatus(_ context.Context, id, status string) erro
 	return nil
 }
 
-func (m *Memory) SetObservationVerdict(_ context.Context, id, verdict string) error {
+func (m *Memory) SetObservationVerdict(_ context.Context, id, verdict string, blind bool) error {
 	if verdict != "unknown" && verdict != "true_positive" && verdict != "false_positive" {
 		return fmt.Errorf("invalid verdict")
 	}
@@ -839,10 +842,11 @@ func (m *Memory) SetObservationVerdict(_ context.Context, id, verdict string) er
 		return ErrNotFound{"observation", id}
 	}
 	o.Verdict = verdict
+	o.VerdictBlind = blind
 	return nil
 }
 
-func (m *Memory) ApplyObservationAction(_ context.Context, id, action string) error {
+func (m *Memory) ApplyObservationAction(_ context.Context, id, action string, blind bool) error {
 	status, verdict, err := ObservationDisposition(action)
 	if err != nil {
 		return err
@@ -859,6 +863,7 @@ func (m *Memory) ApplyObservationAction(_ context.Context, id, action string) er
 	o.Status = status
 	if verdict != "" {
 		o.Verdict = verdict
+		o.VerdictBlind = blind
 	}
 	return nil
 }

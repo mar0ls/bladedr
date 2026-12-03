@@ -447,7 +447,7 @@ func (p *Postgres) FailScanJob(ctx context.Context, id, workerID, message string
 // --- observations ---
 
 const obsCols = `id, host_id, scan_id, source, rule_id, category, title, severity, score,
-	mitre, evidence, dedup_key, status, first_seen, last_seen, count, verdict`
+	mitre, evidence, dedup_key, status, first_seen, last_seen, count, verdict, verdict_blind`
 
 func (p *Postgres) UpsertObservation(ctx context.Context, o *Observation) (*Observation, error) {
 	if o.Verdict == "" {
@@ -466,14 +466,15 @@ func (p *Postgres) UpsertObservation(ctx context.Context, o *Observation) (*Obse
 	defer tx.Rollback(ctx) //nolint:errcheck
 	row := tx.QueryRow(ctx, `
 		INSERT INTO observations (id, host_id, scan_id, source, rule_id, category, title,
-		  severity, score, mitre, evidence, evidence_text, dedup_key, status, verdict)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		  severity, score, mitre, evidence, evidence_text, dedup_key, status, verdict, verdict_blind)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 		ON CONFLICT (host_id, dedup_key) DO UPDATE SET
-		  status = CASE WHEN $16::float8 > 0 AND observations.status IN ('false_positive','resolved')
-		                 AND observations.last_seen <= now() - make_interval(secs => $16::float8)
+		  status = CASE WHEN $17::float8 > 0 AND observations.status IN ('false_positive','resolved')
+		                 AND observations.last_seen <= now() - make_interval(secs => $17::float8)
 		                 AND observations.last_seen < (SELECT max(started_at) FROM scans
 		                      WHERE host_id = observations.host_id AND status IN ('ok','partial')
 		                        AND ($3::uuid IS NULL OR id <> $3::uuid))
+		                      - make_interval(secs => $18::float8)
 		                THEN 'open' ELSE observations.status END,
 		  last_seen = now(), count = observations.count + 1, score = EXCLUDED.score,
 		  severity = EXCLUDED.severity, evidence = EXCLUDED.evidence,
@@ -482,7 +483,7 @@ func (p *Postgres) UpsertObservation(ctx context.Context, o *Observation) (*Obse
 		o.ID, o.HostID, nullUUID(o.ScanID), o.Source, o.RuleID, nullStr(o.Category),
 		nullStr(o.Title), o.Severity, o.Score, mustJSON(o.Mitre, "[]"),
 		mustJSON(o.Evidence, "{}"), flattenEvidence(o.Title, o.Evidence), o.DedupKey, o.Status, o.Verdict,
-		p.ReopenAfter.Seconds())
+		o.VerdictBlind, p.ReopenAfter.Seconds(), reopenClockSkew.Seconds())
 	stored, err := scanObs(row)
 	if err != nil {
 		return nil, err
@@ -503,7 +504,7 @@ func scanObs(row rowScanner) (*Observation, error) {
 	var mitre, evidence []byte
 	if err := row.Scan(&o.ID, &o.HostID, &scanID, &o.Source, &o.RuleID, &category, &title,
 		&o.Severity, &o.Score, &mitre, &evidence, &o.DedupKey, &o.Status,
-		&o.FirstSeen, &o.LastSeen, &o.Count, &o.Verdict); err != nil {
+		&o.FirstSeen, &o.LastSeen, &o.Count, &o.Verdict, &o.VerdictBlind); err != nil {
 		return nil, err
 	}
 	o.ScanID = deref(scanID)
@@ -595,12 +596,17 @@ func (p *Postgres) SetObservationStatus(ctx context.Context, id, status string) 
 	return nil
 }
 
-func (p *Postgres) ApplyObservationAction(ctx context.Context, id, action string) error {
+func (p *Postgres) ApplyObservationAction(ctx context.Context, id, action string, blind bool) error {
 	status, verdict, err := ObservationDisposition(action)
 	if err != nil {
 		return err
 	}
-	ct, err := p.pool.Exec(ctx, `UPDATE observations SET status=$2, verdict=CASE WHEN $3='' THEN verdict ELSE $3 END WHERE id=$1 AND ($4 <> 'resolve' OR verdict='true_positive')`, id, status, verdict, action)
+	// An action without a verdict (reopen, take ownership) must not relabel how the
+	// existing verdict was produced, hence both CASEs key off $3.
+	ct, err := p.pool.Exec(ctx, `UPDATE observations SET status=$2,
+		verdict=CASE WHEN $3='' THEN verdict ELSE $3 END,
+		verdict_blind=CASE WHEN $3='' THEN verdict_blind ELSE $4 END
+		WHERE id=$1 AND ($5 <> 'resolve' OR verdict='true_positive')`, id, status, verdict, blind, action)
 	if err != nil {
 		return err
 	}
@@ -613,11 +619,11 @@ func (p *Postgres) ApplyObservationAction(ctx context.Context, id, action string
 	return nil
 }
 
-func (p *Postgres) SetObservationVerdict(ctx context.Context, id, verdict string) error {
+func (p *Postgres) SetObservationVerdict(ctx context.Context, id, verdict string, blind bool) error {
 	if verdict != "unknown" && verdict != "true_positive" && verdict != "false_positive" {
 		return fmt.Errorf("invalid verdict")
 	}
-	ct, err := p.pool.Exec(ctx, `UPDATE observations SET verdict=$2 WHERE id=$1`, id, verdict)
+	ct, err := p.pool.Exec(ctx, `UPDATE observations SET verdict=$2, verdict_blind=$3 WHERE id=$1`, id, verdict, blind)
 	if err != nil {
 		return err
 	}
