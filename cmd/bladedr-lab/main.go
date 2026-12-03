@@ -438,6 +438,13 @@ func report(techs []technique, variants []string, cov map[covKey]bool, dataset, 
 		full.CVROCAUC, full.CVROCAUCStdDev, noShape.CVROCAUC, noRuleBlock.CVROCAUC)
 	fmt.Printf("==> balanced accuracy: %.3f full | %.3f shape withheld (0.500 is chance)\n",
 		full.CVBalancedAccuracy, noShape.CVBalancedAccuracy)
+	// Challenger under the identical folds/seeds/metrics. Reported, not wired into
+	// production: switching the scorer is a deployment decision, and fleet labels —
+	// which the lab cannot supply — are what validate it.
+	logistic := risk.EvaluateLogistic(labelled)
+	fmt.Printf("==> model comparison: Naive Bayes ROC AUC %.3f (±%.3f) | logistic regression %.3f (±%.3f), balanced acc %.3f vs %.3f\n",
+		full.CVROCAUC, full.CVROCAUCStdDev, logistic.CVROCAUC, logistic.CVROCAUCStdDev,
+		full.CVBalancedAccuracy, logistic.CVBalancedAccuracy)
 	fmt.Printf("==> lab-only trust check: %v (%s)\n", full.Trustworthy, full.Reason)
 	// Both classes are returned to the caller: --fail-on-miss gates on every scenario
 	// that ran, attack or benign, because either going quiet costs the model data.

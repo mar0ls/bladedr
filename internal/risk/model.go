@@ -449,6 +449,23 @@ func parentClass(ev map[string]any) string {
 // that could drift away from the real one.
 type featureFn func(*store.Observation) []string
 
+// scorer is the part of a trained model the evaluation protocol needs. Both
+// model families implement it, so cross-validation, ablations and the trust gates
+// run identically for each; only the fit differs.
+type scorer interface {
+	Trained() bool
+	Score(*store.Observation) Result
+}
+
+// fitFunc trains one model family on a set of observations using a given feature
+// extractor. Evaluation never calls Train directly, so an ablation cannot compare
+// one family's full model against the other's reduced one.
+type fitFunc func([]*store.Observation, featureFn) scorer
+
+func naiveBayesFit(obs []*store.Observation, feats featureFn) scorer {
+	return trainWith(obs, feats)
+}
+
 // Model is a trained multinomial Naive Bayes classifier with Laplace smoothing.
 type Model struct {
 	alpha     float64
@@ -590,6 +607,21 @@ type Stats struct {
 	CVRepeats      int     `json:"cv_repeats"`
 	CVROCAUCStdDev float64 `json:"cv_roc_auc_stddev"`
 
+	// Blind figures are the same out-of-fold evaluation restricted to verdicts
+	// recorded without the model's priority on screen. Every other figure here is
+	// measured on labels an analyst may have chosen while looking at this model's
+	// ranking; agreement on blind labels is the part of the report that is not the
+	// model grading a queue it ordered. Counts are reported even when a metric is
+	// unavailable, so an empty sample is visible rather than silent.
+	BlindLabeled            int     `json:"blind_labeled"`
+	BlindPositives          int     `json:"blind_positives"`
+	BlindNegatives          int     `json:"blind_negatives"`
+	BlindCVAccuracy         float64 `json:"blind_cv_accuracy"`
+	BlindCVBalancedAccuracy float64 `json:"blind_cv_balanced_accuracy"`
+	BlindCVROCAUC           float64 `json:"blind_cv_roc_auc"`
+	BlindCVBrierScore       float64 `json:"blind_cv_brier_score"`
+	BlindReason             string  `json:"blind_reason"`
+
 	// WithinRuleRules and WithinRuleTied answer the question CVROCAUC cannot.
 	//
 	// CVROCAUC pools every observation, so most of what it measures is ranking one rule
@@ -612,8 +644,80 @@ type Stats struct {
 	WithinRuleRules int `json:"within_rule_rules"`
 	WithinRuleTied  int `json:"within_rule_tied"`
 
+	// Rules is the deterministic per-rule baseline the model is measured against.
+	// A rule triaged under both labels is where instance features can add anything;
+	// a rule triaged under one label only is a lookup entry. Precision here is the
+	// share of labelled instances assessed positive, not a model metric.
+	Rules []RuleStats `json:"rules,omitempty"`
+
 	Trustworthy bool   `json:"trustworthy"`
 	Reason      string `json:"reason"`
+}
+
+// RuleStats summarises the labelled rows for one rule. Fleet figures exclude lab
+// and imported examples, which are useful for training but are not fleet priors.
+type RuleStats struct {
+	RuleID         string  `json:"rule_id"`
+	Labeled        int     `json:"labeled"`
+	Positives      int     `json:"positives"`
+	Negatives      int     `json:"negatives"`
+	Precision      float64 `json:"precision"`
+	FleetLabeled   int     `json:"fleet_labeled"`
+	FleetPositives int     `json:"fleet_positives"`
+	FleetNegatives int     `json:"fleet_negatives"`
+	FleetPrecision float64 `json:"fleet_precision"`
+	Score          int     `json:"score"`
+}
+
+// summariseRules counts the labelled rows per rule. It is deterministic and
+// computed from the same set the model trains on, so it needs no cross-validation
+// and no threshold.
+func summariseRules(labeled []*store.Observation) []RuleStats {
+	byRule := map[string]*RuleStats{}
+	for _, o := range labeled {
+		r := byRule[o.RuleID]
+		if r == nil {
+			r = &RuleStats{RuleID: o.RuleID}
+			byRule[o.RuleID] = r
+		}
+		r.Labeled++
+		if o.Score > r.Score {
+			r.Score = o.Score
+		}
+		if LabelOf(o.Verdict) == Positive {
+			r.Positives++
+		} else {
+			r.Negatives++
+		}
+		if o.Source != sourceLab {
+			r.FleetLabeled++
+			if LabelOf(o.Verdict) == Positive {
+				r.FleetPositives++
+			} else {
+				r.FleetNegatives++
+			}
+		}
+	}
+	out := make([]RuleStats, 0, len(byRule))
+	for _, r := range byRule {
+		if r.Labeled > 0 {
+			r.Precision = float64(r.Positives) / float64(r.Labeled)
+		}
+		if r.FleetLabeled > 0 {
+			r.FleetPrecision = float64(r.FleetPositives) / float64(r.FleetLabeled)
+		}
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].FleetLabeled != out[j].FleetLabeled {
+			return out[i].FleetLabeled > out[j].FleetLabeled
+		}
+		if out[i].Labeled != out[j].Labeled {
+			return out[i].Labeled > out[j].Labeled
+		}
+		return out[i].RuleID < out[j].RuleID
+	})
+	return out
 }
 
 // withinRuleSeparation fits one model on all the labelled data and asks, for each rule
@@ -621,8 +725,8 @@ type Stats struct {
 // rule's instances. It is a question about the features, not about generalisation, so
 // it is measured on a single fit: if two instances share a feature vector, no split
 // will ever tell them apart, and if they do not, the capacity is there to be trained.
-func withinRuleSeparation(labeled []*store.Observation, feats featureFn) (rules, tied int) {
-	m := trainWith(labeled, feats)
+func withinRuleSeparation(labeled []*store.Observation, feats featureFn, fit fitFunc) (rules, tied int) {
+	m := fit(labeled, feats)
 	if !m.Trained() {
 		return 0, 0
 	}
@@ -660,11 +764,62 @@ type prediction struct {
 	prob     float64
 	positive bool
 	rule     string // the rule that fired, so within-rule ranking can be measured
+	blind    bool   // the verdict was recorded without the model priority on screen
+}
+
+// blindPredictions keeps only the held-out rows whose verdict was recorded blind.
+func blindPredictions(preds []prediction) []prediction {
+	out := make([]prediction, 0, len(preds))
+	for _, p := range preds {
+		if p.blind {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// bothClasses reports whether a set has at least one positive and one negative,
+// the minimum for an ROC AUC or a balanced accuracy to mean anything.
+func bothClasses(preds []prediction) bool {
+	var pos, neg bool
+	for _, p := range preds {
+		if p.positive {
+			pos = true
+		} else {
+			neg = true
+		}
+	}
+	return pos && neg
+}
+
+// blindReason explains the state of the agreement report. Runs is the number of
+// CV passes that produced a blind figure; zero means none did.
+func blindReason(st Stats, runs int) string {
+	switch {
+	case st.BlindLabeled == 0:
+		return "no blind verdicts — record findings from a view that does not show the model priority"
+	case st.BlindPositives == 0 || st.BlindNegatives == 0:
+		return "blind verdicts need both classes to measure agreement"
+	case st.BlindPositives < minBlindPerClass || st.BlindNegatives < minBlindPerClass:
+		return "blind sample is too small to report agreement (have " +
+			strconv.Itoa(st.BlindPositives) + " real / " + strconv.Itoa(st.BlindNegatives) +
+			" false-positive; need " + strconv.Itoa(minBlindPerClass) + "+ of each)"
+	case runs == 0:
+		return "blind labels exist but there are not enough independent groups for held-out evaluation"
+	default:
+		return "out-of-fold agreement on " + strconv.Itoa(st.BlindLabeled) + " blind verdicts"
+	}
 }
 
 // Evaluate uses deterministic grouped cross-validation, balancing labels while
 // keeping related lab variants and each fleet host together.
-func Evaluate(obs []*store.Observation) Stats { return evaluate(obs, Features) }
+func Evaluate(obs []*store.Observation) Stats { return evaluate(obs, Features, naiveBayesFit) }
+
+// EvaluateLogistic runs the identical protocol with a class-weighted L2 logistic
+// regression instead of Naive Bayes. Compare reports both.
+func EvaluateLogistic(obs []*store.Observation) Stats {
+	return evaluate(obs, Features, logisticFit)
+}
 
 // EvaluateWithout is Evaluate with every feature token carrying the given prefix
 // withheld — an ablation.
@@ -678,7 +833,19 @@ func Evaluate(obs []*store.Observation) Stats { return evaluate(obs, Features) }
 // gap between the two ROC AUCs is the part of the ranking that rule identity was
 // carrying. Comparable only because both sides use the same folds, seeds and metrics.
 func EvaluateWithout(obs []*store.Observation, prefixes ...string) Stats {
-	return evaluate(obs, func(o *store.Observation) []string {
+	return evaluate(obs, withoutFeatures(prefixes), naiveBayesFit)
+}
+
+// EvaluateLogisticWithout is EvaluateLogistic with feature tokens withheld, so the
+// two model families can be ablated on the same reduced vector.
+func EvaluateLogisticWithout(obs []*store.Observation, prefixes ...string) Stats {
+	return evaluate(obs, withoutFeatures(prefixes), logisticFit)
+}
+
+// withoutFeatures returns an extractor that drops every token carrying one of the
+// prefixes. The wrapper delegates to Features, so it cannot drift from production.
+func withoutFeatures(prefixes []string) featureFn {
+	return func(o *store.Observation) []string {
 		full := Features(o)
 		kept := make([]string, 0, len(full))
 		for _, f := range full {
@@ -694,20 +861,43 @@ func EvaluateWithout(obs []*store.Observation, prefixes ...string) Stats {
 			}
 		}
 		return kept
-	})
+	}
 }
 
-func evaluate(obs []*store.Observation, feats featureFn) Stats {
+// Comparison is both model families evaluated under the same grouped folds,
+// seeds and metrics. NaiveBayes is the production scorer; Logistic is the
+// challenger. The two are comparable only because Evaluate runs the identical
+// protocol for each.
+type Comparison struct {
+	NaiveBayes Stats `json:"naive_bayes"`
+	Logistic   Stats `json:"logistic"`
+}
+
+// Compare evaluates both model families on the same observations.
+func Compare(obs []*store.Observation) Comparison {
+	return Comparison{
+		NaiveBayes: Evaluate(obs),
+		Logistic:   EvaluateLogistic(obs),
+	}
+}
+
+func evaluate(obs []*store.Observation, feats featureFn, fit fitFunc) Stats {
 	var labeled []*store.Observation
-	var pos, neg int
+	var pos, neg, blindPos, blindNeg int
 	for _, o := range obs {
-		switch LabelOf(o.Verdict) {
+		switch lbl := LabelOf(o.Verdict); lbl {
 		case Positive:
 			pos++
 			labeled = append(labeled, o)
+			if o.VerdictBlind {
+				blindPos++
+			}
 		case Negative:
 			neg++
 			labeled = append(labeled, o)
+			if o.VerdictBlind {
+				blindNeg++
+			}
 		}
 	}
 	lab := 0
@@ -716,7 +906,10 @@ func evaluate(obs []*store.Observation, feats featureFn) Stats {
 			lab++
 		}
 	}
-	st := Stats{Labeled: len(labeled), Positives: pos, Negatives: neg}
+	st := Stats{
+		Labeled: len(labeled), Positives: pos, Negatives: neg,
+		BlindLabeled: blindPos + blindNeg, BlindPositives: blindPos, BlindNegatives: blindNeg,
+	}
 	var fleet []*store.Observation
 	for _, o := range labeled {
 		if o.Source != sourceLab {
@@ -729,7 +922,9 @@ func evaluate(obs []*store.Observation, feats featureFn) Stats {
 		}
 	}
 	st.FleetLabeled = len(fleet)
+	st.Rules = summariseRules(labeled)
 	if len(labeled) == 0 {
+		st.BlindReason = blindReason(st, 0)
 		st.Reason = "no labelled observations — use Confirm finding or Close as FP to supply analyst verdicts"
 		return st
 	}
@@ -744,17 +939,26 @@ func evaluate(obs []*store.Observation, feats featureFn) Stats {
 		folds := min(5, minClass)
 		aucs := make([]float64, 0, cvRepeats)
 		var acc, bal, prec, rec, auc, brier float64
+		var blindAcc, blindBal, blindAuc, blindBrier float64
+		blindRuns := 0
 		for r := 0; r < cvRepeats; r++ {
 			// Fixed seed sequence: the same observations always produce the same report,
 			// which matters for a number an operator may act on, while still measuring
 			// across resamplings rather than trusting one arbitrary split.
-			preds := crossValidate(labeled, folds, int64(r+1), feats)
+			preds := crossValidate(labeled, folds, int64(r+1), feats, fit)
 			if len(preds) == 0 {
 				break
 			}
 			a, b, p, rc, ac, br := predictionMetrics(preds)
 			acc, bal, prec, rec, auc, brier = acc+a, bal+b, prec+p, rec+rc, auc+ac, brier+br
 			aucs = append(aucs, ac)
+			if blindPos >= minBlindPerClass && blindNeg >= minBlindPerClass {
+				if bp := blindPredictions(preds); bothClasses(bp) {
+					ba, bb, _, _, bac, bbr := predictionMetrics(bp)
+					blindAcc, blindBal, blindAuc, blindBrier = blindAcc+ba, blindBal+bb, blindAuc+bac, blindBrier+bbr
+					blindRuns++
+				}
+			}
 		}
 		n := float64(len(aucs))
 		if n > 0 {
@@ -762,7 +966,18 @@ func evaluate(obs []*store.Observation, feats featureFn) Stats {
 			st.CVRecall, st.CVROCAUC, st.CVBrierScore = rec/n, auc/n, brier/n
 			st.CVRepeats, st.CVROCAUCStdDev = len(aucs), stdDev(aucs)
 		}
-		st.WithinRuleRules, st.WithinRuleTied = withinRuleSeparation(labeled, feats)
+		if blindRuns > 0 {
+			bn := float64(blindRuns)
+			st.BlindCVAccuracy, st.BlindCVBalancedAccuracy = blindAcc/bn, blindBal/bn
+			st.BlindCVROCAUC, st.BlindCVBrierScore = blindAuc/bn, blindBrier/bn
+		}
+		st.BlindReason = blindReason(st, blindRuns)
+		st.WithinRuleRules, st.WithinRuleTied = withinRuleSeparation(labeled, feats, fit)
+	}
+	if st.BlindReason == "" {
+		// Not enough data for any held-out pass; say why rather than leaving the
+		// agreement fields silently absent.
+		st.BlindReason = blindReason(st, 0)
 	}
 
 	switch {
@@ -811,7 +1026,7 @@ func evaluate(obs []*store.Observation, feats featureFn) Stats {
 	// Lab quality cannot stand in for deployment quality. Validate fleet labels
 	// separately, holding each host out as a unit, before granting trust.
 	if lab > 0 && len(fleet) > 0 {
-		fs := evaluate(fleet, feats)
+		fs := evaluate(fleet, feats, fit)
 		st.FleetCVROCAUC, st.FleetValidationReason = fs.CVROCAUC, fs.Reason
 		if st.Trustworthy && !fs.Trustworthy {
 			st.Trustworthy = false
@@ -842,6 +1057,10 @@ const cvRepeats = 7
 const (
 	minPerClass     = 30
 	minLabeledTotal = 2 * minPerClass
+	// minBlindPerClass is a reporting floor, not a statistical-power claim: an AUC
+	// over one positive and one negative is 0 or 1 and says nothing. Counts are
+	// still reported below the floor; only the metrics are withheld.
+	minBlindPerClass = 5
 )
 
 // stdDev is the sample standard deviation (n-1), matching how the spread across seeds is
@@ -862,7 +1081,7 @@ func stdDev(xs []float64) float64 {
 	return math.Sqrt(ss / float64(len(xs)-1))
 }
 
-func crossValidate(labeled []*store.Observation, folds int, seed int64, feats featureFn) []prediction {
+func crossValidate(labeled []*store.Observation, folds int, seed int64, feats featureFn, fit fitFunc) []prediction {
 	foldOf, folds := groupedFolds(labeled, folds, seed)
 	if folds < 2 {
 		return nil
@@ -876,7 +1095,7 @@ func crossValidate(labeled []*store.Observation, folds int, seed int64, feats fe
 				train = append(train, o)
 			}
 		}
-		model := trainWith(train, feats)
+		model := fit(train, feats)
 		if !model.Trained() {
 			return nil
 		}
@@ -886,6 +1105,7 @@ func crossValidate(labeled []*store.Observation, folds int, seed int64, feats fe
 					prob:     model.Score(o).Prob,
 					positive: LabelOf(o.Verdict) == Positive,
 					rule:     o.RuleID,
+					blind:    o.VerdictBlind,
 				})
 			}
 		}
@@ -893,16 +1113,29 @@ func crossValidate(labeled []*store.Observation, folds int, seed int64, feats fe
 	return out
 }
 
+// GroupKey returns the validation group for an observation: all naming variants
+// of a lab technique/scene, or all findings from one fleet host, stay together.
+// An empty result means the caller should fall back to a row identifier. Exported
+// so an offline export groups rows exactly as Evaluate does; two implementations
+// would let a benchmark measure a split production never uses.
+func GroupKey(o *store.Observation) string {
+	if o.Source == sourceLab && o.ScanID != "" {
+		return "lab:" + o.ScanID
+	}
+	if o.HostID != "" {
+		return "host:" + o.HostID
+	}
+	return ""
+}
+
 // Keep all naming variants of a lab technique, and all findings from a fleet
 // host, on one side of the split. Labels and group IDs are never score features.
 func groupedFolds(obs []*store.Observation, folds int, seed int64) ([]int, int) {
 	groups := map[string][]int{}
 	for i, o := range obs {
-		key := "row:" + strconv.Itoa(i)
-		if o.Source == sourceLab && o.ScanID != "" {
-			key = "lab:" + o.ScanID
-		} else if o.HostID != "" {
-			key = "host:" + o.HostID
+		key := GroupKey(o)
+		if key == "" {
+			key = "row:" + strconv.Itoa(i)
 		}
 		groups[key] = append(groups[key], i)
 	}
