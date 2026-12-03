@@ -47,6 +47,12 @@ func TestKillProcessCommandToleratesDeletedBinary(t *testing.T) {
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
+	// Some restricted runner procfs implementations stop resolving /proc/PID/exe
+	// once the backing file is gone. The guard correctly refuses in that case
+	// because it cannot verify the executable; there is nothing to assert here.
+	if _, err := exec.Command("/bin/sh", "-c", "readlink /proc/"+itoa(cmd.Process.Pid)+"/exe").CombinedOutput(); err != nil {
+		t.Skip("procfs does not expose the deleted executable in this environment")
+	}
 
 	r := &Runner{}
 	action := &store.ResponseAction{
