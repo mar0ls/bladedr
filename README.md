@@ -159,9 +159,9 @@ install (Docker Compose or binaries + systemd), first steps, TLS, backups and up
 [docs/deployment.md](docs/deployment.md).**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.6 -keygen     # mint BLADEDR_NODE_KEY once, back it up
+docker run --rm mar0ls/bladedr:0.9.7 -keygen     # mint BLADEDR_NODE_KEY once, back it up
 docker run -p 127.0.0.1:8080:8080 \
-  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.6
+  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.7
 ```
 
 That is the whole agentless product: the image carries the probe for linux/amd64 and
@@ -266,7 +266,10 @@ techniques, not literal IOCs. It ranks; it does not detect.
 
 `/risk/stats` cross-validates with grouped folds and reports ROC AUC, balanced accuracy,
 precision, recall and Brier score — enough to tell you whether the labelled set is
-big/balanced/separable enough to trust. Each class is loaded independently, up to 5k
+big/balanced/separable enough to trust. It also fits a class-weighted logistic
+regression over the identical folds and returns its figures as `logistic`, so the
+challenger can be compared with the production scorer without changing what scores
+findings. Each class is loaded independently, up to 5k
 recent observations, so a backlog of untriaged alerts can't crowd out the labels. Until
 both classes exist, scoring falls back to the rule's static score.
 
@@ -276,6 +279,36 @@ findings stay together by host. Trust requires at least 30 fleet labels per
 class and passing fleet-only validation, in addition to the model's other gates.
 See [validation](docs/ml-validation.md) for grouping and limitations.
 File-loaded examples never count as fleet labels.
+
+The console records its verdicts as **blind** — the Findings page does not show
+the ML priority. The **Risk queue** page (`/ui/risk`) is the ranked view: it
+orders open findings by priority, but hides it for a stable 1-in-5 sample in a
+separate table. Verdicts from those rows are recorded blind; the rest are
+recorded ranked. `/risk/stats` reports out-of-fold agreement on the `blind_*`
+figures separately. A client that displayed the ranking must omit the `blind`
+flag; its verdicts still train the model but do not count toward the agreement
+sample.
+
+For offline experiments — a different scorer, or a pretrained tabular model —
+export the labelled corpus and benchmark it without touching the server's
+scoring path. The export is admin-only and omits raw evidence; `--redact` hashes
+the identifiers while keeping grouping and rule features consistent:
+
+```sh
+bladectl risk export --out risk-export.jsonl
+bladectl risk export --redact --out risk-export-redacted.jsonl
+python3 scripts/risk_benchmark.py risk-export.jsonl --models naive_bayes,logreg,forest,tabpfn
+python3 scripts/risk_benchmark.py risk-export.jsonl \
+  --ablate-prefix rule: --leave-one-rule-out
+```
+
+See [offline benchmark](docs/risk-benchmark.md) for the format, the grouped
+split, the rule identity ablation and what such a result can and cannot prove.
+
+`/risk/stats` also returns `rules`: per-rule labelled counts, the positive share,
+the static score and the fleet-only figures. That is the deterministic baseline the
+model is measured against. A rule triaged under one label only is a lookup entry;
+a rule triaged both ways is where instance features can add anything.
 
 The Findings page applies these actions with one atomic status/verdict update:
 

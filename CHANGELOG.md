@@ -3,6 +3,53 @@
 Notable changes. Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [SemVer](https://semver.org).
 
+## [0.9.7] - 2026-12-03
+
+Risk triage now records whether an analyst saw the model's ranking when making a
+verdict, reports agreement on the blind subset separately, and adds a ranked queue
+plus an offline benchmark for comparing scorers. Migration **0013** adds
+`observations.verdict_blind`; it is automatic and defaults existing rows to false,
+so the agreement sample starts empty until new labels arrive. Replace the image.
+
+### Added
+
+- Risk queue (`/ui/risk`): open findings ordered by model priority. A stable
+  1-in-5 blind sample sits in a separate table with the priority hidden; verdicts
+  there are recorded blind, the rest are recorded ranked.
+- `blind` on `PATCH /api/v1/observations/{id}` and on bulk triage. `/risk/stats`
+  reports `blind_labeled`, `blind_positives`, `blind_negatives` and out-of-fold
+  `blind_cv_*` agreement, with a reason when the sample is too small or one-sided.
+- `/api/v1/risk/export` (admin-only JSONL) and `bladectl risk export [--redact]`.
+  Redaction hashes ids, rule ids and groups consistently while keeping the feature
+  vector and grouping usable by the offline benchmark.
+- `scripts/risk_benchmark.py`: grouped-fold comparison of the production Naive
+  Bayes, a class-weighted logistic regression, the rule-prior and static baselines,
+  plus optional scikit-learn forest and TabPFN models. `--ablate-prefix rule:` and
+  `--leave-one-rule-out` expose when a perfect score is only a rule lookup.
+- A class-weighted logistic-regression challenger evaluated under the same folds as
+  Naive Bayes; `/risk/stats` returns its figures as `logistic`.
+- Per-rule labelled counts, positive share, static score and fleet-only figures in
+  `/risk/stats` (`rules`).
+- Cached risk labels, model and evaluation. Verdict, disposition, host-deletion and
+  retention writes invalidate them; the 30-second TTL covers another server
+  instance sharing the database.
+
+### Changed
+
+- Findings-page verdicts are recorded blind: that page has never shown the model's
+  priority. API clients that display the ranking must leave `blind` false.
+- `docs/deployment.md`, `docs/ml-validation.md` and the README describe the new
+  labels, export and benchmark workflow.
+
+### Fixed
+
+- Postgres reopen detection compared a scan's started-at (application clock) with
+  an observation's last-seen (database clock). A one-second tolerance stops a skewed
+  clock from reopening a finding that never disappeared.
+- The Docker build context now ignores macOS `._*` sidecars and the local
+  `.bladedr.env`, so a resource-fork copy of a SQL file cannot be embedded as a
+  bogus migration.
+
 ## [0.9.6] - 2026-11-01
 
 Found while putting 0.9.5 behind a reverse proxy: the console had no tab icon and

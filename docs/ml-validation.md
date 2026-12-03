@@ -27,6 +27,32 @@ and record the IDs and verdicts of independently reviewed findings. Restore thos
 assessments by ID after migration; check affected-row counts and record the change
 in the audit log. Do not run a generic status-to-verdict backfill.
 
+## Blind verdicts
+
+Every figure in the cross-validation report before this section is measured on
+labels an analyst may have chosen while looking at the model's ranking. That is
+agreement with past triage, not ground truth. The Findings page does not display
+the ML priority, and its verdict actions therefore send `blind: true`. The Risk
+queue page displays the ranking, but hides it for a stable 1-in-5 sample in a
+separate table; those rows send `blind: true` and the ranked rows send
+`blind: false`. An API client that did display the ranking must likewise leave
+`blind` false. A later action that
+writes a new verdict replaces the flag; a status-only action (reopen, take
+ownership, resolve) preserves the provenance of the verdict it did not change.
+Verdicts written before this field existed default to false, because their
+provenance is unknown.
+
+`/risk/stats` reports `blind_labeled`, `blind_positives`, `blind_negatives` and
+out-of-fold `blind_cv_roc_auc`, `blind_cv_balanced_accuracy`,
+`blind_cv_accuracy` and `blind_cv_brier_score`, restricted to blind verdicts.
+Metrics are withheld below five blind verdicts per class — an AUC over one
+positive and one negative is 0 or 1 and says nothing — while the counts stay
+visible. `blind_reason` says why a figure is unavailable when the sample lacks a
+class, independent groups, or size. Treat these as the agreement numbers to read: they remove the
+selection effect from the labelled rows. They do not remove feedback in the rest
+of the training set — non-blind labels still train the model — so they are an
+improvement over the pooled figures, not an independent acceptance test.
+
 ## Current evaluation
 
 The loader preserves the technique or scene identifier in the in-memory ScanID
@@ -41,6 +67,12 @@ independent test simply because features were ablated or the seed was changed.
 The historical figures in poligon/README.md used row splits and earlier feature
 versions; they must not be compared directly with the grouped results.
 
+`/risk/stats` also reports a per-rule summary: labelled counts, the share
+assessed positive, the static score and the fleet-only figures. It is a
+deterministic baseline, not a model metric. A rule labelled under one class only
+can teach the ranker only that rule's base rate; instance ranking is measurable
+only for rules labelled both ways.
+
 Trust requires at least 30 confirmed fleet labels per class, in addition to the
 existing size and quality gates. These are minimum operational floors, not a
 sample-size or statistical-power guarantee. The fleet-only evaluation must also
@@ -48,10 +80,31 @@ pass: lab examples cannot supply missing fleet negatives or positives. Insuffici
 independent groups or a training fold missing a class makes evaluation unavailable.
 The API reports fleet counts, fleet-only ROC AUC and its validation reason.
 
+## Model comparison
+
+`/api/v1/risk/stats` evaluates two model families on the same grouped folds,
+seeds and metrics: the production multinomial Naive Bayes scorer and a
+class-weighted L2 logistic regression. Both use the same structural features;
+the logistic model is weighted to a flat prior so the labelled set's balance is
+not learned as a base rate, matching the Naive Bayes treatment. Its report is
+returned as the nested `logistic` object.
+
+The challenger is reported, not wired into scoring. Which family is better is a
+deployment question answered by fleet labels, not by a lab set: a comparison
+computed entirely on attack-range data is still attack-range data, and the
+provenance gate above applies to it unchanged. The lab prints the same comparison
+under its feature-ablation block.
+
 ## Independent acceptance test
 
 All file-loaded examples are lab data; source fields cannot promote external examples
 into fleet validation.
+
+`bladectl risk export` emits the labelled rows with production features and the
+same validation groups, and `scripts/risk_benchmark.py` runs alternative scorers
+on that file; see [offline benchmark](risk-benchmark.md). It is a development
+tool, not an acceptance test: the freeze below still applies before a claim is
+measured.
 
 Before gathering new acceptance data, freeze the feature extractor, model settings,
 label definitions and decision thresholds. Reserve newly collected scenarios and
