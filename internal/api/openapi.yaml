@@ -223,6 +223,19 @@ paths:
           content:
             application/x-ndjson:
               schema: {type: string}
+  /api/v1/risk/model:
+    get:
+      operationId: exportRiskModel
+      description: >-
+        Admin-only JSON artifact of the fitted Naive Bayes scorer: feature schema, class
+        counts and per-feature counts, without observations or evidence. It is a
+        per-deployment artifact, not a default model; see docs/risk-model.md.
+      responses:
+        '200':
+          description: Fitted model artifact
+          content:
+            application/json:
+              schema: {type: object}
   /api/v1/users:
     get: {operationId: listUsers, responses: {'200': {description: Users}}}
     post: {operationId: createUser, requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: User created}}}

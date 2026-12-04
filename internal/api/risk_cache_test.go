@@ -333,6 +333,43 @@ func TestRiskExportRedactsIdentifiersConsistently(t *testing.T) {
 	}
 }
 
+// The fitted model is a per-deployment artifact; only an admin may download it.
+func TestRiskModelArtifactAdminOnly(t *testing.T) {
+	a, tokens := newTestAPI(t)
+	ctx := context.Background()
+	for _, o := range []*store.Observation{
+		{RuleID: "rule-real", DedupKey: "real", Status: store.ObsOpen, Verdict: "true_positive"},
+		{RuleID: "rule-noise", DedupKey: "noise", Status: store.ObsOpen, Verdict: "false_positive"},
+	} {
+		if _, err := a.Store.UpsertObservation(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := do(a, http.MethodGet, "/api/v1/risk/model", tokens[store.RoleAdmin], nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("model = %d: %s", res.Code, res.Body)
+	}
+	var got struct {
+		Format        string         `json:"format"`
+		Model         string         `json:"model"`
+		FeatureSchema string         `json:"feature_schema"`
+		ProdLabeled   int            `json:"prod_labeled"`
+		ClassDocs     map[string]int `json:"class_docs"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Format != "bladedr-risk-model" || got.Model != "multinomial_naive_bayes" {
+		t.Fatalf("artifact = %+v", got)
+	}
+	if got.FeatureSchema == "" || got.ProdLabeled != 2 || got.ClassDocs["true_positive"] != 1 {
+		t.Fatalf("artifact figures = %+v", got)
+	}
+	if res := do(a, http.MethodGet, "/api/v1/risk/model", tokens[store.RoleOperator], nil); res.Code != http.StatusForbidden {
+		t.Fatalf("operator model = %d, want 403", res.Code)
+	}
+}
+
 // The second stats request should reuse the training labels rather than query the
 // store again: the per-class windows are the expensive part of the endpoint.
 func TestRiskStatsCachesTrainingLabels(t *testing.T) {

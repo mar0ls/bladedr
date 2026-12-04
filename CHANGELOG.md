@@ -3,6 +3,15 @@
 Notable changes. Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Admin-only `GET /api/v1/risk/model` and `bladectl risk model export` serialise
+  the fitted Naive Bayes counts with the feature schema and training-set
+  provenance. The artifact is per-deployment and documented in
+  [docs/risk-model.md](docs/risk-model.md); it is not loaded back automatically.
+
 ## [0.9.7] - 2026-12-03
 
 Risk triage now records whether an analyst saw the model's ranking when making a

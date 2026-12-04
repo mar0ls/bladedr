@@ -67,6 +67,25 @@ func TestRiskExportStreamsAndWritesPrivateFile(t *testing.T) {
 	}
 }
 
+func TestRiskModelExport(t *testing.T) {
+	const body = `{"format":"bladedr-risk-model","vocab":7}`
+	c := &client{base: "https://control.example", token: "secret", http: &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/api/v1/risk/model" || r.Method != http.MethodGet {
+				t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		}),
+	}}
+	var out bytes.Buffer
+	if err := riskCmd(c, []string{"model"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != body {
+		t.Fatalf("model export = %q", out.String())
+	}
+}
+
 func TestResponsesRequestDefaultsToDryRunAndParsesParams(t *testing.T) {
 	var request map[string]any
 	c := &client{base: "https://control.example", token: "secret", http: &http.Client{

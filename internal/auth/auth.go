@@ -131,9 +131,10 @@ func adminOnly(path string) bool {
 	}
 	return strings.HasPrefix(path, "/api/v1/users") ||
 		strings.HasPrefix(path, "/api/v1/credentials") ||
-		// The labelled training corpus is a bulk dump of analyst decisions and host
-		// identifiers, not a read of the alert queue.
+		// The labelled training corpus and the fitted model are bulk dumps of
+		// analyst decisions and host identifiers, not a read of the alert queue.
 		strings.HasPrefix(path, "/api/v1/risk/export") ||
+		strings.HasPrefix(path, "/api/v1/risk/model") ||
 		strings.HasPrefix(path, "/api/v1/export-targets") ||
 		strings.HasPrefix(path, "/api/v1/export-dlq") ||
 		strings.HasPrefix(path, "/api/v1/archive") ||

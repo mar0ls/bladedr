@@ -466,6 +466,61 @@ func naiveBayesFit(obs []*store.Observation, feats featureFn) scorer {
 	return trainWith(obs, feats)
 }
 
+// FeatureSchema names the structural extractor an artifact was fitted with.
+// Bump it whenever Features() changes; weights are meaningless across schemas.
+const FeatureSchema = "structural-v1"
+
+// Snapshot is the serialisable form of the production Naive Bayes model. It
+// contains counts, not observations: enough to reconstruct scoring offline,
+// without host evidence or analyst notes. It is still a per-deployment artifact
+// and its feature counts reveal which rules and shapes were labelled.
+type Snapshot struct {
+	Format        string                    `json:"format"`
+	Version       int                       `json:"version"`
+	FeatureSchema string                    `json:"feature_schema"`
+	Model         string                    `json:"model"`
+	Prior         string                    `json:"prior"`
+	Scoring       string                    `json:"scoring"`
+	Alpha         float64                   `json:"alpha"`
+	Trained       bool                      `json:"trained"`
+	ClassDocs     map[string]int            `json:"class_docs"`
+	ClassFeatures map[string]int            `json:"class_features"`
+	FeatureCounts map[string]map[string]int `json:"feature_counts"`
+	Vocab         int                       `json:"vocab"`
+}
+
+// Snapshot exports the fitted counts. Unseen tokens carry no evidence and are
+// ignored at scoring time, exactly as Model.Score does it.
+func (m *Model) Snapshot() Snapshot {
+	s := Snapshot{
+		Format:        "bladedr-risk-model",
+		Version:       1,
+		FeatureSchema: FeatureSchema,
+		Model:         "multinomial_naive_bayes",
+		Prior:         "flat",
+		Scoring:       "sum(log P(f|true_positive) - log P(f|false_positive)) over known features; sigmoid to a probability",
+		Alpha:         m.alpha,
+		Trained:       m.Trained(),
+		ClassDocs:     map[string]int{},
+		ClassFeatures: map[string]int{},
+		FeatureCounts: map[string]map[string]int{},
+		Vocab:         len(m.vocab),
+	}
+	for _, class := range []struct {
+		label Label
+		name  string
+	}{{Negative, store.ObsFalsePositive}, {Positive, "true_positive"}} {
+		s.ClassDocs[class.name] = m.classDoc[class.label]
+		s.ClassFeatures[class.name] = m.classFeat[class.label]
+		counts := map[string]int{}
+		for feature, n := range m.featCount[class.label] {
+			counts[feature] = n
+		}
+		s.FeatureCounts[class.name] = counts
+	}
+	return s
+}
+
 // Model is a trained multinomial Naive Bayes classifier with Laplace smoothing.
 type Model struct {
 	alpha     float64

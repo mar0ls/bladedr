@@ -305,6 +305,11 @@ python3 scripts/risk_benchmark.py risk-export.jsonl \
 See [offline benchmark](docs/risk-benchmark.md) for the format, the grouped
 split, the rule identity ablation and what such a result can and cannot prove.
 
+`bladectl risk model export --out risk-model.json` archives the fitted Naive
+Bayes counts with the feature schema and training-set provenance. It is a
+per-deployment artifact, admin-only, and not a model to publish as a public
+default; see [model artifact](docs/risk-model.md).
+
 `/risk/stats` also returns `rules`: per-rule labelled counts, the positive share,
 the static score and the fleet-only figures. That is the deterministic baseline the
 model is measured against. A rule triaged under one label only is a lookup entry;

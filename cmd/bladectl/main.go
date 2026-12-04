@@ -316,27 +316,52 @@ func (c *client) request(method, path string, body any, out io.Writer) error {
 	return err
 }
 
-// riskCmd exports the labelled training corpus for the offline benchmark in
-// scripts/risk_benchmark.py. Admin token required; the file is written 0600.
+// riskCmd downloads the labelled corpus or the fitted model. Both are
+// admin-only; an --out file is written 0600.
 func riskCmd(c *client, args []string, out, errOut io.Writer) error {
-	if len(args) == 0 || args[0] != "export" {
-		return errors.New("risk subcommand required: export")
+	if len(args) == 0 {
+		return errors.New("risk subcommand required: export or model")
 	}
+	switch args[0] {
+	case "export":
+		return riskExportCmd(c, args[1:], out, errOut)
+	case "model":
+		return riskModelCmd(c, args[1:], out, errOut)
+	default:
+		return fmt.Errorf("unknown risk subcommand %q", args[0])
+	}
+}
+
+func riskExportCmd(c *client, args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("risk export", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	outPath := fs.String("out", "-", `write JSONL to FILE ("-" for stdout)`)
 	redact := fs.Bool("redact", false, "hash host, scan, rule and group identifiers consistently")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	path := "/api/v1/risk/export"
 	if *redact {
 		path += "?redact=true"
 	}
-	if *outPath == "-" {
+	return downloadTo(c, path, *outPath, out, errOut)
+}
+
+func riskModelCmd(c *client, args []string, out, errOut io.Writer) error {
+	fs := flag.NewFlagSet("risk model", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	outPath := fs.String("out", "-", `write JSON to FILE ("-" for stdout)`)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return downloadTo(c, "/api/v1/risk/model", *outPath, out, errOut)
+}
+
+func downloadTo(c *client, path, outPath string, out, errOut io.Writer) error {
+	if outPath == "-" {
 		return c.download(path, out)
 	}
-	f, err := os.OpenFile(*outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -347,7 +372,7 @@ func riskCmd(c *client, args []string, out, errOut io.Writer) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	fmt.Fprintf(errOut, "wrote %s\n", *outPath)
+	fmt.Fprintf(errOut, "wrote %s\n", outPath)
 	return nil
 }
 

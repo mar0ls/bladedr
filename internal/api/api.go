@@ -136,6 +136,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/risk/stats", a.riskStats)
 	mux.HandleFunc("GET /api/v1/risk/observations", a.riskObservations)
 	mux.HandleFunc("GET /api/v1/risk/export", a.riskExport)
+	mux.HandleFunc("GET /api/v1/risk/model", a.riskModelArtifact)
 	// auth + user management
 	mux.HandleFunc("POST /api/v1/login", a.login)
 	mux.HandleFunc("POST /api/v1/logout", a.logout)
@@ -926,6 +927,50 @@ func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.audit(r, "risk.export", "", "ok", fmt.Sprintf("rows=%d redacted=%t", len(rows), redact))
+}
+
+// riskModelArtifact exports the fitted production scorer for archival. It is a
+// per-deployment artifact: the counts encode which rules and shapes this fleet
+// labelled, so it is admin-only and not something to publish as a default model.
+func (a *API) riskModelArtifact(w http.ResponseWriter, r *http.Request) {
+	lab, err := a.labDataset()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
+		return
+	}
+	prod, err := a.cachedRiskLabels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	model := a.cachedRiskModel(prod, lab)
+	labLabeled, labPositives, labNegatives := 0, 0, 0
+	for _, o := range lab {
+		switch risk.LabelOf(o.Verdict) {
+		case risk.Positive:
+			labLabeled++
+			labPositives++
+		case risk.Negative:
+			labLabeled++
+			labNegatives++
+		}
+	}
+	snapshot := model.Snapshot()
+	artifact := struct {
+		risk.Snapshot
+		ProdLabeled  int       `json:"prod_labeled"`
+		LabLabeled   int       `json:"lab_labeled"`
+		LabPositives int       `json:"lab_positives"`
+		LabNegatives int       `json:"lab_negatives"`
+		ExportedAt   time.Time `json:"exported_at"`
+	}{
+		Snapshot: snapshot, ProdLabeled: len(prod),
+		LabLabeled: labLabeled, LabPositives: labPositives, LabNegatives: labNegatives,
+		ExportedAt: time.Now().UTC(),
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="bladedr-risk-model.json"`)
+	a.audit(r, "risk.model", "", "ok", fmt.Sprintf("vocab=%d", snapshot.Vocab))
+	writeJSON(w, http.StatusOK, artifact)
 }
 
 // exportHash is a stable, domain-separated identifier. It keeps grouping and rule
