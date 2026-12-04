@@ -1,5 +1,8 @@
 
 /bin/
+# Release artifacts. Untracked files here would stamp vcs.modified=true into every
+# binary built after the first.
+/dist/
 /bin/bladedr-probe.linux-*
 /bin/bladedr-sensor.linux-*
 
