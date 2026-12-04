@@ -6,11 +6,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestNeedsExecutionEvidence(t *testing.T) {
@@ -40,30 +38,8 @@ func TestNeedsExecutionEvidence(t *testing.T) {
 func TestExecutionEvidenceDeletedRunningFile(t *testing.T) {
 	// A live /proc/PID/exe remains readable after unlink. Replacing the pathname
 	// must not make the collector hash the replacement instead of the running inode.
-	data, err := os.ReadFile("/bin/sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "sleep")
-	if err := os.WriteFile(exe, data, 0700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(exe, "30")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	cmd, exe, data := startSleeper(t)
 	base := fmt.Sprintf("/proc/%d", cmd.Process.Pid)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if link, err := os.Readlink(base + "/exe"); err == nil && link == exe {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("child executable was not observable")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +122,22 @@ func TestExecutionEvidenceRejectsReexecAtSamePath(t *testing.T) {
 	e := collectExecutionEvidence(base, exe)
 	if e.Stable || e.SHA256 != "" {
 		t.Fatalf("re-executed process reported as stable: %+v", e)
+	}
+}
+
+// A process that is gone has no readable /proc/PID/exe; its evidence must not be
+// reported as stable just because the descriptor opened earlier still works.
+func TestExecutionEvidenceRejectsProcessExitingMidway(t *testing.T) {
+	base, exe := processFixture(t)
+	afterExecutableHash = func() {
+		if err := os.Remove(base + "/exe"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterExecutableHash = nil })
+	e := collectExecutionEvidence(base, exe)
+	if e.Stable || e.SHA256 != "" {
+		t.Fatalf("exited process reported as stable: %+v", e)
 	}
 }
 

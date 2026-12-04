@@ -128,7 +128,7 @@ func collectExecutionEvidence(base, exe string) *ProcessExecutionEvidence {
 	// Open the magic link again and compare inodes: execve keeps the PID and start
 	// time, so a process that re-executed a replacement at the same path is only
 	// visible here. Opening follows the link to the running file even when it has
-	// been unlinked; some kernels cannot stat or readlink it by name then.
+	// been unlinked.
 	var current os.FileInfo
 	g, currentErr := os.Open(base + "/exe")
 	if currentErr == nil {
@@ -137,15 +137,8 @@ func collectExecutionEvidence(base, exe string) *ProcessExecutionEvidence {
 	}
 	endTicks, endParent, _, identityErr := processIdentity(base)
 	link, linkErr := os.Readlink(base + "/exe")
-	// A link that cannot be read at all is reported, but does not invalidate the
-	// hash: the caller already knows the expected path, and the inode comparison
-	// still ties the hash to the running file.
-	if linkErr != nil {
-		fail("executable path unavailable")
-	}
-	pathStable := linkErr != nil || strings.TrimSuffix(link, " (deleted)") == exe
-	e.Stable = statErr == nil && currentErr == nil && identityErr == nil && pathStable &&
-		ticks == endTicks && parent == endParent &&
+	e.Stable = statErr == nil && currentErr == nil && identityErr == nil && linkErr == nil &&
+		ticks == endTicks && parent == endParent && strings.TrimSuffix(link, " (deleted)") == exe &&
 		os.SameFile(before, current) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 	if !e.Stable {
 		e.SHA256 = ""

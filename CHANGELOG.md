@@ -46,8 +46,10 @@ the risk queue, empty the blind sample; see
   ranks all of them and says when the list shown is truncated.
 - A verdict written while the risk model or report was being computed could leave
   the stale result cached for up to 30 seconds.
-- Process evidence could be reported as stable, with the old file's hash, when a
-  process re-executed a replacement at the same path during collection.
+- Process evidence could be reported as stable when a process exited, or
+  re-executed a replacement at the same path, during collection. 0.9.7 had
+  loosened this check to get past a CI failure whose real cause was the test's
+  `sleep` (uutils) exiting once its file was deleted.
 - `risk_benchmark.py` rejects an unknown `--models` name instead of failing with a
   traceback.
 - Release notes named a `v`-prefixed image tag that does not exist.
