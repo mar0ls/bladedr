@@ -1,4 +1,4 @@
-.PHONY: build build-probe-linux test vet run demo clean tidy deploy stop sensor lab
+.PHONY: manual build build-probe-linux test vet run demo clean tidy deploy stop sensor lab
 
 BIN := bin
 LDFLAGS :=
@@ -52,6 +52,9 @@ lab: ## Run the attack-emulation range: plant techniques, scan, emit labelled ML
 
 stop: ## Stop the server (Postgres keeps running; `docker compose down` to stop it too)
 	pkill -f 'bin/bladedr-server' || true
+
+manual: ## Build docs/user-manual.pdf (needs a TeX distribution with latexmk)
+	cd docs && latexmk -pdf -interaction=nonstopmode -halt-on-error user-manual.tex && latexmk -c user-manual.tex
 
 clean:
 	rm -rf $(BIN)
