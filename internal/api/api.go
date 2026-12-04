@@ -3,6 +3,8 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
@@ -756,12 +758,12 @@ const (
 // prod-triage-only training. A malformed file is an error, not silence — a dataset
 // that half-loaded would train the model on an arbitrary prefix of the lab run.
 // The parsed file is cached until its size or mtime changes.
-func (a *API) labDataset() ([]*store.Observation, error) {
-	lab, err := a.cachedLabDataset()
+func (a *API) labDataset() ([]*store.Observation, uint64, error) {
+	lab, gen, err := a.cachedLabDataset()
 	if err != nil {
 		slog.Warn("risk dataset unavailable", "path", a.RiskDataset, "error", err)
 	}
-	return lab, err
+	return lab, gen, err
 }
 
 // productionRiskLabels fetches each supervised class independently. A large open
@@ -787,17 +789,17 @@ func (a *API) productionRiskLabels(ctx context.Context) ([]*store.Observation, e
 func (a *API) riskStats(w http.ResponseWriter, r *http.Request) {
 	// Load the lab dataset before consulting the stats cache: a rewritten file
 	// invalidates the cached evaluation, while an unchanged one costs one stat(2).
-	lab, err := a.labDataset()
+	lab, gen, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	prod, err := a.cachedRiskLabels(r.Context())
+	in, err := a.riskInputs(r.Context(), lab, gen)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.cachedRiskStats(prod, lab))
+	writeJSON(w, http.StatusOK, a.cachedRiskStats(in))
 }
 
 // riskObservations ranks open observations using production triage and lab labels.
@@ -810,17 +812,17 @@ func (a *API) riskObservations(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	lab, err := a.labDataset()
+	lab, gen, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	prod, err := a.cachedRiskLabels(r.Context())
+	in, err := a.riskInputs(r.Context(), lab, gen)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	m := a.cachedRiskModel(prod, lab)
+	m := a.cachedRiskModel(in)
 	type scored struct {
 		*store.Observation
 		Risk risk.Result `json:"risk"`
@@ -866,17 +868,17 @@ type riskExportRow struct {
 // try). It deliberately omits evidence: the model is trained on structural
 // features, and raw evidence adds sensitive host detail a benchmark does not need.
 func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
-	lab, err := a.labDataset()
+	lab, gen, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	prod, err := a.cachedRiskLabels(r.Context())
+	in, err := a.riskInputs(r.Context(), lab, gen)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	rows := make([]riskExportRow, 0, len(prod)+len(lab))
+	rows := make([]riskExportRow, 0, len(in.prod)+len(lab))
 	appendRow := func(o *store.Observation) {
 		if risk.LabelOf(o.Verdict) == risk.Unlabeled {
 			return
@@ -892,7 +894,7 @@ func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
 			Group: group, Features: risk.Features(o),
 		})
 	}
-	for _, o := range prod {
+	for _, o := range in.prod {
 		appendRow(o)
 	}
 	for _, o := range lab {
@@ -900,8 +902,13 @@ func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
 	}
 	redact, _ := strconv.ParseBool(r.URL.Query().Get("redact"))
 	if redact {
+		red, err := newRedactor()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "redaction key unavailable")
+			return
+		}
 		for i := range rows {
-			rows[i] = redactRiskRow(rows[i])
+			rows[i] = red.row(rows[i])
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -933,17 +940,17 @@ func (a *API) riskExport(w http.ResponseWriter, r *http.Request) {
 // per-deployment artifact: the counts encode which rules and shapes this fleet
 // labelled, so it is admin-only and not something to publish as a default model.
 func (a *API) riskModelArtifact(w http.ResponseWriter, r *http.Request) {
-	lab, err := a.labDataset()
+	lab, gen, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	prod, err := a.cachedRiskLabels(r.Context())
+	in, err := a.riskInputs(r.Context(), lab, gen)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	model := a.cachedRiskModel(prod, lab)
+	model := a.cachedRiskModel(in)
 	labLabeled, labPositives, labNegatives := 0, 0, 0
 	for _, o := range lab {
 		switch risk.LabelOf(o.Verdict) {
@@ -958,13 +965,14 @@ func (a *API) riskModelArtifact(w http.ResponseWriter, r *http.Request) {
 	snapshot := model.Snapshot()
 	artifact := struct {
 		risk.Snapshot
+		Augmented    bool      `json:"augmented"`
 		ProdLabeled  int       `json:"prod_labeled"`
 		LabLabeled   int       `json:"lab_labeled"`
 		LabPositives int       `json:"lab_positives"`
 		LabNegatives int       `json:"lab_negatives"`
 		ExportedAt   time.Time `json:"exported_at"`
 	}{
-		Snapshot: snapshot, ProdLabeled: len(prod),
+		Snapshot: snapshot, Augmented: a.RiskAugment, ProdLabeled: len(in.prod),
 		LabLabeled: labLabeled, LabPositives: labPositives, LabNegatives: labNegatives,
 		ExportedAt: time.Now().UTC(),
 	}
@@ -973,26 +981,41 @@ func (a *API) riskModelArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, artifact)
 }
 
-// exportHash is a stable, domain-separated identifier. It keeps grouping and rule
-// tokens consistent inside a redacted export without carrying the original value.
-func exportHash(kind, value string) string {
-	sum := sha256.Sum256([]byte(kind + "\x00" + value))
-	return hex.EncodeToString(sum[:8])
+// redactor replaces identifiers with HMACs under a random key that lives only for
+// one export. Rule ids are public and lab groups are technique ids, so an unkeyed
+// hash of either is undone by hashing the candidates. Within a file equal inputs
+// still give equal outputs; two exports cannot be joined.
+type redactor struct{ key [32]byte }
+
+func newRedactor() (*redactor, error) {
+	red := &redactor{}
+	if _, err := rand.Read(red.key[:]); err != nil {
+		return nil, err
+	}
+	return red, nil
 }
 
-// redactRiskRow removes the identifiers an analyst may not want to share while
-// preserving everything the offline benchmark needs: labels, rule-derived feature
-// tokens (hashed consistently), grouping and the structural shape tokens.
-func redactRiskRow(row riskExportRow) riskExportRow {
-	row.ID = exportHash("id", row.ID)
-	row.RuleID = exportHash("rule", row.RuleID)
-	row.Group = exportHash("group", row.Group)
-	row.HostID = ""
-	row.Title = ""
+// hash is domain-separated, so a rule id and a group with the same text differ.
+func (red *redactor) hash(kind, value string) string {
+	mac := hmac.New(sha256.New, red.key[:])
+	mac.Write([]byte(kind + "\x00" + value))
+	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
+
+// row removes the identifiers an analyst may not want to share while keeping what
+// the offline benchmark needs: labels, grouping, the rule feature token (hashed
+// consistently) and the structural shape tokens. Category and MITRE ids go too:
+// together they point at the built-in rule. Severity and score stay, because the
+// static baseline needs them.
+func (red *redactor) row(row riskExportRow) riskExportRow {
+	row.ID = red.hash("id", row.ID)
+	row.RuleID = red.hash("rule", row.RuleID)
+	row.Group = red.hash("group", row.Group)
+	row.HostID, row.Title, row.Category, row.Mitre = "", "", "", nil
 	features := make([]string, len(row.Features))
 	for i, f := range row.Features {
 		if id, ok := strings.CutPrefix(f, "rule:"); ok {
-			features[i] = "rule:" + exportHash("rule", id)
+			features[i] = "rule:" + red.hash("rule", id)
 		} else {
 			features[i] = f
 		}

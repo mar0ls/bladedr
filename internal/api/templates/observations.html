@@ -24,7 +24,7 @@
 {{if .Rows}}
 <div class="toolbar" style="margin-bottom:.7rem">
   <span class="muted" id="selcount">0 selected</span>
-  <span class="faint">Bulk triage — FP also labels; resolution requires confirmed findings. Verdicts here are recorded blind: this page does not show the ML priority.</span>
+  <span class="faint">Bulk triage — FP also labels; resolution requires confirmed findings. Verdicts are recorded blind only for the risk queue's blind sample, whose priority the console never shows.</span>
   <select id="bulkstatus">
     <option value="acknowledged">acknowledge</option>
     <option value="resolved">resolve</option>
@@ -37,8 +37,8 @@
   <thead><tr><th><input type="checkbox" id="selall" onclick="toggleAll(this)"></th><th>sev</th><th>rule</th><th>mitre</th><th>host</th><th>evidence</th><th>seen</th><th>status</th><th>triage</th></tr></thead>
   <tbody>
   {{range .Rows}}
-    <tr id="row-{{.ID}}">
-      <td><input type="checkbox" class="selrow" value="{{.ID}}" onclick="updateCount()"></td>
+    <tr id="row-{{.ID}}" data-blind="{{.Blind}}">
+      <td><input type="checkbox" class="selrow" value="{{.ID}}" data-blind="{{.Blind}}" onclick="updateCount()"></td>
       <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
       <td><b>{{.RuleID}}</b>{{if gt .Count 1}} <span class="count">×{{.Count}}</span>{{end}}<div class="faint">{{.Title}}</div></td>
       <td>{{range .Mitre}}<a class="tag" href="{{mitreURL .}}" target="_blank" rel="noopener">{{.}}</a>{{end}}</td>
@@ -74,15 +74,16 @@
 </div>
 
 <script>
+function isBlind(id){ return document.getElementById('row-'+id).dataset.blind === 'true'; }
 function assess(id, verdict){
-  fetch('/api/v1/observations/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({verdict:verdict,blind:true})})
+  fetch('/api/v1/observations/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({verdict:verdict,blind:isBlind(id)})})
   .then(function(r){if(r.ok){location.reload();}else{alert('assessment failed: HTTP '+r.status);}});
 }
 function disposition(id, action){
   if(action === 'resolve' && !confirm('Confirm that remediation has been completed.')) return;
   fetch('/api/v1/observations/'+id, {
     method:'PATCH', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({action: action, blind: true})
+    body: JSON.stringify({action: action, blind: isBlind(id)})
   }).then(function(r){
     if(r.ok){ location.reload(); } else { alert('triage failed: HTTP '+r.status); }
   });
@@ -95,12 +96,21 @@ function bulkApply(){
   if(!ids.length){ alert('Select at least one finding.'); return; }
   var status = document.getElementById('bulkstatus').value;
   if(!confirm('Set '+ids.length+' finding(s) to "'+status+'"?')) return;
-  fetch('/api/v1/observations/bulk', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ids: ids, status: status, blind: true})
-  }).then(function(r){ return r.json(); })
-    .then(function(d){ if(d.updated !== ids.length){ alert('Updated '+d.updated+' of '+ids.length+'. Unconfirmed findings cannot be resolved.'); } location.reload(); })
-    .catch(function(){ alert('bulk action failed'); });
+  // blind is a per-request flag, so the selection goes out as one request per value.
+  var requests = [true, false].map(function(blind){
+    var group = ids.filter(function(id){ return isBlind(id) === blind; });
+    if(!group.length) return Promise.resolve(0);
+    return fetch('/api/v1/observations/bulk', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids: group, status: status, blind: blind})
+    }).then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(d){ return d.updated; });
+  });
+  Promise.all(requests).then(function(counts){
+    var updated = counts[0] + counts[1];
+    if(updated !== ids.length){ alert('Updated '+updated+' of '+ids.length+'. Unconfirmed findings cannot be resolved.'); }
+    location.reload();
+  }).catch(function(){ alert('bulk action failed'); location.reload(); });
 }
 </script>
 {{end}}

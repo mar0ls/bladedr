@@ -12,7 +12,7 @@
       {{range .HostList}}<option value="{{.ID}}"{{if eq .ID $.Filter.Host}} selected{{end}}>{{.Display}}</option>{{end}}
     </select>
     <button class="primary" type="submit">Filter</button>
-    <span class="pill">{{len .Ranked}} ranked · {{len .Blind}} blind</span>
+    <span class="pill">{{.RankedTotal}} ranked · {{.BlindTotal}} blind</span>
   </form>
 </div>
 
@@ -26,7 +26,7 @@
 <div class="card">
   <div class="toolbar" style="margin-bottom:.7rem">
     <b>Ranked by model priority</b>
-    <span class="faint">Verdicts here are recorded as ranked (blind=false).</span>
+    <span class="faint">Verdicts here are recorded as ranked (blind=false).{{if gt .RankedTotal (len .Ranked)}} Showing the top {{len .Ranked}} of {{.RankedTotal}} open findings.{{end}}</span>
   </div>
   {{if .Ranked}}
   <table>
@@ -34,7 +34,7 @@
     <tbody>
     {{range .Ranked}}
       <tr id="row-{{.ID}}">
-        <td><b>{{.Priority}}</b><div class="faint">{{printf "%.0f" .Prob}}%</div>
+        <td><b>{{.Priority}}</b>
           {{range .Top}}<div class="faint" style="font-family:var(--mono)">{{.Feature}} {{printf "%+.2f" .Weight}}</div>{{end}}</td>
         <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
         <td><b>{{.RuleID}}</b>{{if gt .Count 1}} <span class="count">×{{.Count}}</span>{{end}}<div class="faint">{{.Title}}</div></td>
@@ -64,9 +64,9 @@
 <div class="card">
   <div class="toolbar" style="margin-bottom:.7rem">
     <b>Blind review sample</b>
-    <span class="pill">{{len .Blind}}</span>
-    <span class="faint">Priority hidden on purpose. Verdicts here are recorded blind and are the
-    unbiased part of the agreement report.</span>
+    <span class="pill">{{.BlindTotal}}</span>
+    <span class="faint">Priority hidden on purpose. Verdicts here are recorded blind and form the
+    agreement sample.{{if gt .BlindTotal (len .Blind)}} Showing {{len .Blind}} of {{.BlindTotal}}.{{end}}</span>
   </div>
   {{if .Blind}}
   <table>

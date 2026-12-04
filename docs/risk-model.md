@@ -24,7 +24,8 @@ not publish it as a public pre-trained model or bake it into an image.
 | `class_docs`, `class_features` | documents and total feature occurrences per class |
 | `feature_counts` | per-class count for every feature token |
 | `vocab` | number of known tokens |
-| `prod_labeled`, `lab_labeled`, `lab_positives`, `lab_negatives` | training-set provenance |
+| `prod_labeled`, `lab_labeled`, `lab_positives`, `lab_negatives` | training-set provenance, counted before augmentation |
+| `augmented` | true when `BLADEDR_RISK_AUGMENT` is on: `class_docs`, `class_features` and `feature_counts` then include synthetic rows and exceed the provenance counts |
 | `exported_at` | when the artifact was written |
 
 It contains no observations, host evidence or analyst notes. The feature tokens

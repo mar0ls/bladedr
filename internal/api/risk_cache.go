@@ -37,9 +37,10 @@ type riskStatsResult struct {
 // re-read the lab dataset and fetch up to 10k labels per class per request; the
 // cache now does that at most once per TTL or per write.
 //
-// gen is bumped by every invalidation. A computation records the generation it
-// started from and only stores its result if the generation is unchanged, so a
-// verdict written while a fit was running cannot be overwritten by the stale fit.
+// gen is bumped by every invalidation. Inputs carry the generation that was
+// current before the first of them was read (see riskInputs), and a fit or report
+// is stored only if that generation is still current, so a verdict written while
+// the rows were being fetched or fitted cannot leave a stale result in the cache.
 type riskCache struct {
 	mu  sync.Mutex
 	gen uint64
@@ -91,17 +92,19 @@ func labDatasetKey(path string) (string, error) {
 // parse (and in-memory observations) until the file changes or the TTL expires.
 // A malformed file is returned as an error every time rather than cached: fixing
 // it must not require a restart.
-func (a *API) cachedLabDataset() ([]*store.Observation, error) {
+//
+// The returned generation is the one current when these rows were handed out.
+func (a *API) cachedLabDataset() ([]*store.Observation, uint64, error) {
 	key, err := labDatasetKey(a.RiskDataset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	a.risk.mu.Lock()
 	if a.risk.labKey == key && time.Since(a.risk.labAt) < riskCacheTTL {
-		lab := a.risk.lab
+		lab, gen := a.risk.lab, a.risk.gen
 		a.risk.mu.Unlock()
-		return lab, nil
+		return lab, gen, nil
 	}
 	previous := a.risk.labKey
 	a.risk.mu.Unlock()
@@ -110,7 +113,7 @@ func (a *API) cachedLabDataset() ([]*store.Observation, error) {
 	if key != "" {
 		lab, err = risk.LoadDataset(a.RiskDataset)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 
@@ -124,8 +127,9 @@ func (a *API) cachedLabDataset() ([]*store.Observation, error) {
 		a.risk.modelAt = time.Time{}
 		a.risk.statsAt = time.Time{}
 	}
+	gen := a.risk.gen
 	a.risk.mu.Unlock()
-	return lab, nil
+	return lab, gen, nil
 }
 
 // cachedRiskLabels fetches the production training labels each class window
@@ -153,29 +157,44 @@ func (a *API) cachedRiskLabels(ctx context.Context) ([]*store.Observation, error
 	return prod, nil
 }
 
+// riskInputs is what a fit or an evaluation is computed from.
+type riskInputs struct {
+	prod, lab []*store.Observation
+	gen       uint64 // cache generation before either set was read
+}
+
+// riskInputs adds the production labels to an already loaded lab set. lab and gen
+// must come from the same labDataset call.
+func (a *API) riskInputs(ctx context.Context, lab []*store.Observation, gen uint64) (riskInputs, error) {
+	prod, err := a.cachedRiskLabels(ctx)
+	if err != nil {
+		return riskInputs{}, err
+	}
+	return riskInputs{prod: prod, lab: lab, gen: gen}, nil
+}
+
 // cachedRiskModel fits the scorer on production labels plus lab examples. The
 // fit itself is cheap; caching it mainly avoids refetching the labelled set and
 // rebuilding the combined slice on every ranking request.
-func (a *API) cachedRiskModel(prod, lab []*store.Observation) *risk.Model {
+func (a *API) cachedRiskModel(in riskInputs) *risk.Model {
 	a.risk.mu.Lock()
 	if time.Since(a.risk.modelAt) < riskCacheTTL {
 		model := a.risk.model
 		a.risk.mu.Unlock()
 		return model
 	}
-	gen := a.risk.gen
 	a.risk.mu.Unlock()
 
-	train := make([]*store.Observation, 0, len(prod)+len(lab))
-	train = append(train, prod...)
-	train = append(train, lab...)
+	train := make([]*store.Observation, 0, len(in.prod)+len(in.lab))
+	train = append(train, in.prod...)
+	train = append(train, in.lab...)
 	if a.RiskAugment {
 		train = risk.Augment(train, 1)
 	}
 	model := risk.Train(train)
 
 	a.risk.mu.Lock()
-	if a.risk.gen == gen {
+	if a.risk.gen == in.gen {
 		a.risk.model, a.risk.modelAt = model, time.Now()
 	}
 	a.risk.mu.Unlock()
@@ -185,18 +204,17 @@ func (a *API) cachedRiskModel(prod, lab []*store.Observation) *risk.Model {
 // cachedRiskStats evaluates the labelled set, reusing a recent report. Callers
 // load the lab dataset first so a rewritten file invalidates statsAt before the
 // freshness check.
-func (a *API) cachedRiskStats(prod, lab []*store.Observation) *riskStatsResult {
+func (a *API) cachedRiskStats(in riskInputs) *riskStatsResult {
 	a.risk.mu.Lock()
 	if time.Since(a.risk.statsAt) < riskCacheTTL {
 		stats := a.risk.stats
 		a.risk.mu.Unlock()
 		return stats
 	}
-	gen := a.risk.gen
 	a.risk.mu.Unlock()
 
-	result := &riskStatsResult{ProdLabeled: len(prod)}
-	for _, o := range lab {
+	result := &riskStatsResult{ProdLabeled: len(in.prod)}
+	for _, o := range in.lab {
 		switch risk.LabelOf(o.Verdict) {
 		case risk.Positive:
 			result.LabPositives++
@@ -204,14 +222,14 @@ func (a *API) cachedRiskStats(prod, lab []*store.Observation) *riskStatsResult {
 			result.LabNegatives++
 		}
 	}
-	combined := make([]*store.Observation, 0, len(prod)+len(lab))
-	combined = append(combined, prod...)
-	combined = append(combined, lab...)
+	combined := make([]*store.Observation, 0, len(in.prod)+len(in.lab))
+	combined = append(combined, in.prod...)
+	combined = append(combined, in.lab...)
 	result.Stats = risk.Evaluate(combined)
 	result.Logistic = risk.EvaluateLogistic(combined)
 
 	a.risk.mu.Lock()
-	if a.risk.gen == gen {
+	if a.risk.gen == in.gen {
 		a.risk.stats, a.risk.statsAt = result, time.Now()
 	}
 	a.risk.mu.Unlock()

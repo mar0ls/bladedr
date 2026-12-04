@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"hash/fnv"
@@ -592,6 +593,9 @@ type obsRow struct {
 	Hostname    string
 	EvidenceStr string
 	LastSeenStr string
+	// Blind marks the findings whose priority the console never shows, on this page
+	// or in the risk queue. Only their verdicts may be recorded as blind.
+	Blind bool
 }
 
 func (a *API) uiObservations(w http.ResponseWriter, r *http.Request) {
@@ -620,6 +624,7 @@ func (a *API) uiObservations(w http.ResponseWriter, r *http.Request) {
 			Hostname:    hostDisplay(byID[o.HostID]),
 			EvidenceStr: evidenceString(o.Evidence),
 			LastSeenStr: humanTime(o.LastSeen),
+			Blind:       blindSample(o.ID),
 		})
 	}
 	type hostOpt struct {
@@ -649,10 +654,67 @@ type riskRow struct {
 	EvidenceStr string
 	LastSeenStr string
 	Priority    int
-	Prob        float64
-	Trained     bool
 	Blind       bool
 	Top         []risk.Contribution
+}
+
+// The queue is ranked over every open finding that matches the filter; these only
+// bound what one page renders. riskScanPage is the store read size.
+const (
+	riskRankedShown = 200
+	riskBlindShown  = 50
+	riskScanPage    = 500
+)
+
+type riskCandidate struct {
+	o   *store.Observation
+	res risk.Result
+}
+
+// rankOpenFindings walks all findings matching f and keeps the highest-priority
+// ranked ones and a stable slice of the blind sample, so memory does not grow with
+// the backlog. The totals count everything seen, including rows not kept.
+func (a *API) rankOpenFindings(ctx context.Context, f store.ObservationFilter, model *risk.Model) (ranked, blind []riskCandidate, rankedTotal, blindTotal int, err error) {
+	byPriority := func(i, j int) bool {
+		if ranked[i].res.Priority != ranked[j].res.Priority {
+			return ranked[i].res.Priority > ranked[j].res.Priority
+		}
+		if !ranked[i].o.LastSeen.Equal(ranked[j].o.LastSeen) {
+			return ranked[i].o.LastSeen.After(ranked[j].o.LastSeen)
+		}
+		return ranked[i].o.ID > ranked[j].o.ID
+	}
+	// The blind sample is ordered by ID, not priority or recency: its order must not
+	// tell the analyst anything about the score it is hiding.
+	byID := func(i, j int) bool { return blind[i].o.ID < blind[j].o.ID }
+	trim := func() {
+		sort.Slice(ranked, byPriority)
+		sort.Slice(blind, byID)
+		ranked = ranked[:min(len(ranked), riskRankedShown)]
+		blind = blind[:min(len(blind), riskBlindShown)]
+	}
+	f.Limit = riskScanPage
+	for {
+		page, err := a.Store.ListObservations(ctx, f)
+		if err != nil {
+			return nil, nil, 0, 0, err
+		}
+		for _, o := range page {
+			if blindSample(o.ID) {
+				blindTotal++
+				blind = append(blind, riskCandidate{o: o})
+			} else {
+				rankedTotal++
+				ranked = append(ranked, riskCandidate{o: o, res: model.Score(o)})
+			}
+		}
+		trim()
+		if len(page) < riskScanPage {
+			return ranked, blind, rankedTotal, blindTotal, nil
+		}
+		last := page[len(page)-1]
+		f.BeforeTime, f.BeforeID = last.LastSeen, last.ID
+	}
 }
 
 // blindSample marks a stable 1-in-5 subset. On the ranked page those rows hide the
@@ -674,62 +736,45 @@ func (a *API) uiRisk(w http.ResponseWriter, r *http.Request) {
 		HostID:   q.Get("host"),
 		Severity: q.Get("severity"),
 		Query:    q.Get("q"),
-		Limit:    200,
 	}
-	obs, err := a.Store.ListObservations(r.Context(), f)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	lab, err := a.labDataset()
+	lab, gen, err := a.labDataset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "risk dataset unavailable")
 		return
 	}
-	prod, err := a.cachedRiskLabels(r.Context())
+	in, err := a.riskInputs(r.Context(), lab, gen)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	model := a.cachedRiskModel(prod, lab)
+	model := a.cachedRiskModel(in)
+	topRanked, topBlind, rankedTotal, blindTotal, err := a.rankOpenFindings(r.Context(), f, model)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 
 	hosts, _ := a.Store.ListHosts(r.Context())
 	byID := map[string]*store.Host{}
 	for _, h := range hosts {
 		byID[h.ID] = h
 	}
-	var ranked, blind []riskRow
-	for _, o := range obs {
-		res := model.Score(o)
-		row := riskRow{
-			Observation: o,
-			Hostname:    hostDisplay(byID[o.HostID]),
-			EvidenceStr: evidenceString(o.Evidence),
-			LastSeenStr: humanTime(o.LastSeen),
-			Priority:    res.Priority,
-			Prob:        res.Prob,
-			Trained:     res.Trained,
-			Top:         res.Top,
+	rows := func(candidates []riskCandidate, blind bool) []riskRow {
+		out := make([]riskRow, 0, len(candidates))
+		for _, c := range candidates {
+			out = append(out, riskRow{
+				Observation: c.o,
+				Hostname:    hostDisplay(byID[c.o.HostID]),
+				EvidenceStr: evidenceString(c.o.Evidence),
+				LastSeenStr: humanTime(c.o.LastSeen),
+				Priority:    c.res.Priority,
+				Blind:       blind,
+				Top:         c.res.Top,
+			})
 		}
-		if blindSample(o.ID) {
-			row.Blind = true
-			blind = append(blind, row)
-		} else {
-			ranked = append(ranked, row)
-		}
+		return out
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].Priority != ranked[j].Priority {
-			return ranked[i].Priority > ranked[j].Priority
-		}
-		if !ranked[i].LastSeen.Equal(ranked[j].LastSeen) {
-			return ranked[i].LastSeen.After(ranked[j].LastSeen)
-		}
-		return ranked[i].ID > ranked[j].ID
-	})
-	// The blind sample is ordered by ID, not priority or recency: its order must not
-	// tell the analyst anything about the score it is hiding.
-	sort.Slice(blind, func(i, j int) bool { return blind[i].ID < blind[j].ID })
+	ranked, blind := rows(topRanked, false), rows(topBlind, true)
 
 	type hostOpt struct{ ID, Display string }
 	hostOpts := make([]hostOpt, 0, len(hosts))
@@ -741,6 +786,8 @@ func (a *API) uiRisk(w http.ResponseWriter, r *http.Request) {
 		"Nav":          "risk",
 		"Ranked":       ranked,
 		"Blind":        blind,
+		"RankedTotal":  rankedTotal,
+		"BlindTotal":   blindTotal,
 		"ModelTrained": model.Trained(),
 		"HostList":     hostOpts,
 		"Severities":   []string{"critical", "high", "medium", "low"},

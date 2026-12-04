@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"bladedr/internal/rules"
 	"bladedr/internal/store"
@@ -91,6 +93,80 @@ func TestRiskPageSeparatesBlindRows(t *testing.T) {
 	}
 	if !strings.Contains(body, "riskAction('"+rankedID+"','take_ownership',false)") {
 		t.Fatalf("ranked row does not submit blind=false")
+	}
+}
+
+func trainedRiskFixture(t *testing.T) (*API, map[string]string, string, string) {
+	t.Helper()
+	a, tok := newTestAPI(t)
+	var blindID, rankedID string
+	for i := 0; blindID == "" || rankedID == ""; i++ {
+		if id := fmt.Sprintf("obs-%d", i); blindSample(id) {
+			blindID = id
+		} else {
+			rankedID = id
+		}
+	}
+	for _, o := range []*store.Observation{
+		{ID: "label-pos", RuleID: "rule-bad", DedupKey: "pos", Status: store.ObsAcknowledged, Verdict: "true_positive"},
+		{ID: "label-neg", RuleID: "rule-good", DedupKey: "neg", Status: store.ObsFalsePositive, Verdict: "false_positive"},
+		{ID: rankedID, RuleID: "rule-bad", DedupKey: "ranked", Status: store.ObsOpen},
+		{ID: blindID, RuleID: "rule-bad", DedupKey: "blind", Status: store.ObsOpen},
+	} {
+		if _, err := a.Store.UpsertObservation(context.Background(), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, tok, rankedID, blindID
+}
+
+// The priority column once printed the 0-1 probability as a percentage, so a
+// priority of 67 sat above "1%".
+func TestRiskPageShowsOnePriorityFigure(t *testing.T) {
+	a, tok, rankedID, _ := trainedRiskFixture(t)
+	body := do(a, "GET", "/ui/risk", tok[store.RoleAdmin], nil).Body.String()
+	_, row, found := strings.Cut(body, `id="row-`+rankedID+`"`)
+	if !found {
+		t.Fatal("ranked row missing")
+	}
+	cell, _, _ := strings.Cut(row, "</td>")
+	if !regexp.MustCompile(`<td><b>\d+</b>`).MatchString(cell) || strings.Contains(cell, "%") {
+		t.Fatalf("priority cell = %q", cell)
+	}
+}
+
+// Ranking covers every open finding, not just the most recently seen page of them.
+func TestRiskPageRanksBeyondTheNewestFindings(t *testing.T) {
+	a, tok, rankedID, _ := trainedRiskFixture(t)
+	time.Sleep(2 * time.Millisecond)
+	for i := 0; i < riskScanPage+riskRankedShown; i++ {
+		if _, err := a.Store.UpsertObservation(context.Background(), &store.Observation{
+			RuleID: "rule-good", DedupKey: fmt.Sprintf("noise-%d", i), Status: store.ObsOpen,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := do(a, "GET", "/ui/risk", tok[store.RoleAdmin], nil).Body.String()
+	if !strings.Contains(body, `id="row-`+rankedID+`"`) {
+		t.Fatal("an old high-priority finding dropped out behind newer low-priority ones")
+	}
+	if !strings.Contains(body, fmt.Sprintf("Showing the top %d of ", riskRankedShown)) {
+		t.Fatal("page does not say the ranked list is truncated")
+	}
+}
+
+// A finding whose priority the queue displays cannot yield a blind verdict from the
+// findings page either.
+func TestFindingsPageMarksOnlyTheBlindSample(t *testing.T) {
+	a, tok, rankedID, blindID := trainedRiskFixture(t)
+	body := do(a, "GET", "/ui/observations", tok[store.RoleAdmin], nil).Body.String()
+	for id, want := range map[string]string{rankedID: "false", blindID: "true"} {
+		if !strings.Contains(body, `<tr id="row-`+id+`" data-blind="`+want+`">`) {
+			t.Fatalf("row %s is not marked blind=%s", id, want)
+		}
+	}
+	if strings.Contains(body, "blind:true") || strings.Contains(body, "blind: true") {
+		t.Fatal("findings page still submits an unconditional blind verdict")
 	}
 }
 
