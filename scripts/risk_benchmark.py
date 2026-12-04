@@ -161,7 +161,7 @@ def sigmoid(z):
 
 
 def fit_logreg(x, y, iterations=300, lr=0.5, l2=1e-3):
-    """Class-weighted L2 logistic regression, the same contract as the Go model."""
+    """Class-weighted L2 logistic regression, the same loss as the Go model."""
     n, vocab = x.shape
     weights = np.zeros(vocab, dtype=np.float64)
     accum = np.zeros(vocab, dtype=np.float64)
@@ -219,6 +219,9 @@ def rule_prior(train_rows, test_rows):
 
 def static_score(test_rows):
     return np.array([row.get("score", 0) / 100.0 for row in test_rows], dtype=np.float64)
+
+
+MODELS = ("static", "rule_prior", "naive_bayes", "logreg", "forest", "tabpfn")
 
 
 def make_model(name):
@@ -330,6 +333,10 @@ def main():
     parser.add_argument("--leave-one-rule-out", action="store_true",
                         help="also train without each held-out rule and pool the predictions")
     args = parser.parse_args()
+    names = [name.strip() for name in args.models.split(",") if name.strip()]
+    unknown = [name for name in names if name not in MODELS]
+    if unknown or not names:
+        parser.error(f"--models: unknown {', '.join(unknown) or '(empty)'}; choose from {', '.join(MODELS)}")
 
     rows = load_rows(args.export)
     if not rows:
@@ -347,7 +354,6 @@ def main():
     if set(sources) == {"lab"}:
         print("note: lab-only data is not an acceptance result; see docs/ml-validation.md")
 
-    names = [name.strip() for name in args.models.split(",") if name.strip()]
     print(f"protocol: grouped {args.folds}-fold x {args.repeats} seeded repeats")
     print(f"{'model':<12} {'AUC':>7} {'±sd':>7} {'bal-acc':>8} {'Brier':>7}")
     for name in names:

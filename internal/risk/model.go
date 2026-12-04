@@ -871,7 +871,7 @@ func blindReason(st Stats, runs int) string {
 func Evaluate(obs []*store.Observation) Stats { return evaluate(obs, Features, naiveBayesFit) }
 
 // EvaluateLogistic runs the identical protocol with a class-weighted L2 logistic
-// regression instead of Naive Bayes. Compare reports both.
+// regression instead of Naive Bayes.
 func EvaluateLogistic(obs []*store.Observation) Stats {
 	return evaluate(obs, Features, logisticFit)
 }
@@ -889,12 +889,6 @@ func EvaluateLogistic(obs []*store.Observation) Stats {
 // carrying. Comparable only because both sides use the same folds, seeds and metrics.
 func EvaluateWithout(obs []*store.Observation, prefixes ...string) Stats {
 	return evaluate(obs, withoutFeatures(prefixes), naiveBayesFit)
-}
-
-// EvaluateLogisticWithout is EvaluateLogistic with feature tokens withheld, so the
-// two model families can be ablated on the same reduced vector.
-func EvaluateLogisticWithout(obs []*store.Observation, prefixes ...string) Stats {
-	return evaluate(obs, withoutFeatures(prefixes), logisticFit)
 }
 
 // withoutFeatures returns an extractor that drops every token carrying one of the
@@ -916,23 +910,6 @@ func withoutFeatures(prefixes []string) featureFn {
 			}
 		}
 		return kept
-	}
-}
-
-// Comparison is both model families evaluated under the same grouped folds,
-// seeds and metrics. NaiveBayes is the production scorer; Logistic is the
-// challenger. The two are comparable only because Evaluate runs the identical
-// protocol for each.
-type Comparison struct {
-	NaiveBayes Stats `json:"naive_bayes"`
-	Logistic   Stats `json:"logistic"`
-}
-
-// Compare evaluates both model families on the same observations.
-func Compare(obs []*store.Observation) Comparison {
-	return Comparison{
-		NaiveBayes: Evaluate(obs),
-		Logistic:   EvaluateLogistic(obs),
 	}
 }
 

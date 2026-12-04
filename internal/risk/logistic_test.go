@@ -76,9 +76,9 @@ func TestTrainLogisticDeterministic(t *testing.T) {
 	}
 }
 
-// Compare must run both families over the same labelled set, so the two reports
+// Both families must be evaluated over the same labelled set, so the two reports
 // describe the same rows and the same protocol.
-func TestCompareRunsBothModels(t *testing.T) {
+func TestBothFamiliesEvaluateTheSameRows(t *testing.T) {
 	var data []*store.Observation
 	for i := 0; i < 40; i++ {
 		data = append(data,
@@ -86,11 +86,11 @@ func TestCompareRunsBothModels(t *testing.T) {
 			shapeObservation("same-rule", "/usr/bin/agent", store.ObsFalsePositive),
 		)
 	}
-	c := Compare(data)
-	if c.NaiveBayes.Labeled != len(data) || c.Logistic.Labeled != len(data) {
-		t.Fatalf("labelled counts = NB %d, LR %d, want %d", c.NaiveBayes.Labeled, c.Logistic.Labeled, len(data))
+	nb, lr := Evaluate(data), EvaluateLogistic(data)
+	if nb.Labeled != len(data) || lr.Labeled != len(data) {
+		t.Fatalf("labelled counts = NB %d, LR %d, want %d", nb.Labeled, lr.Labeled, len(data))
 	}
-	if c.NaiveBayes.CVRepeats == 0 || c.Logistic.CVRepeats == 0 {
-		t.Fatalf("one family was not cross-validated: NB %d repeats, LR %d", c.NaiveBayes.CVRepeats, c.Logistic.CVRepeats)
+	if nb.CVRepeats == 0 || lr.CVRepeats == 0 {
+		t.Fatalf("one family was not cross-validated: NB %d repeats, LR %d", nb.CVRepeats, lr.CVRepeats)
 	}
 }

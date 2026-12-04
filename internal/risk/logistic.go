@@ -9,7 +9,7 @@ import (
 
 // LogisticModel is a class-weighted L2 logistic-regression challenger to the
 // Naive Bayes scorer. It uses the same structural features, so Evaluate can run
-// the identical grouped protocol on both and Compare can report them side by side.
+// the identical grouped protocol on both and the two reports can be read side by side.
 //
 // It is class-weighted to a flat prior because the labelled set's own balance is
 // not a base rate: an attack range is mostly attacks and triage over-represents
