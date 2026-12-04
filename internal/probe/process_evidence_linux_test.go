@@ -129,6 +129,26 @@ func TestExecutionEvidenceRejectsChangedExecutable(t *testing.T) {
 	}
 }
 
+// A re-exec of a replacement installed at the same path keeps PID, start time and
+// link text; only the inode behind /proc/PID/exe differs.
+func TestExecutionEvidenceRejectsReexecAtSamePath(t *testing.T) {
+	base, exe := processFixture(t)
+	afterExecutableHash = func() {
+		next := exe + ".next"
+		if err := os.WriteFile(next, []byte("replacement binary"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, exe); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterExecutableHash = nil })
+	e := collectExecutionEvidence(base, exe)
+	if e.Stable || e.SHA256 != "" {
+		t.Fatalf("re-executed process reported as stable: %+v", e)
+	}
+}
+
 func TestExecutionEvidenceMissingAndOversize(t *testing.T) {
 	base, exe := processFixture(t)
 	if err := os.Truncate(exe, maxProcessHashBytes+1); err != nil {
