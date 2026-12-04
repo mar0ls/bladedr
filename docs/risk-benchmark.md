@@ -12,10 +12,12 @@ python3 scripts/risk_benchmark.py risk-export.jsonl --models naive_bayes,logreg,
 
 Use `bladectl risk export --redact --out risk-export-redacted.jsonl` before
 sharing a file. It replaces `id`, `rule_id`, `group` and the `rule:` feature
-token with stable hashes and blanks `host_id`/`title`, while keeping labels,
-severity, source and the structural shape tokens. Grouping and the per-rule
-baseline still work because the hashes are consistent; the original identifiers
-do not survive.
+token with HMACs under a random key generated for that export and then
+discarded, and blanks `host_id`, `title`, `category` and `mitre`. Grouping and
+the per-rule baseline still work inside one file; two redacted exports cannot be
+joined on those values. Redaction is not anonymity: labels, `severity`, `score`,
+`source` and the structural shape tokens remain, and a distinctive combination of
+them can still suggest which rule fired.
 
 The export is an **admin** action: it is a bulk dump of analyst decisions and
 host/scan identifiers. `bladectl` writes it mode `0600`. It contains the
@@ -28,8 +30,8 @@ One JSON object per line:
 | field | meaning |
 |---|---|
 | `id`, `label` | observation id and `true_positive`/`false_positive` |
-| `verdict_blind` | whether the analyst saw the model priority (see [validation](ml-validation.md)) |
-| `rule_id`, `title`, `category`, `severity`, `score`, `mitre` | rule metadata stored with the finding |
+| `verdict_blind` | true when the verdict was recorded without the model priority on screen (see [validation](ml-validation.md)) |
+| `rule_id`, `title`, `category`, `severity`, `score`, `mitre` | rule metadata stored with the finding (see redaction above) |
 | `source`, `host_id` | where the finding came from |
 | `group` | the validation group Evaluate uses: `host:<id>` for fleet rows, `lab:<technique>` for lab rows, `row:<id>` otherwise |
 | `features` | exactly `risk.Features()` — the structural vector, never literal paths/names |
@@ -52,11 +54,6 @@ triage with `BLADEDR_RISK_DATASET` lab rows, the same set `/risk/stats` uses.
   predictions, which is the only view that cannot be satisfied by a rule lookup.
   Combine it with `--ablate-prefix rule:` for the cleanest unseen-rule figure;
   without the ablation, other rules' tokens can still influence the fit.
-
-```sh
-python3 scripts/risk_benchmark.py risk-export.jsonl \
-  --ablate-prefix rule: --leave-one-rule-out
-```
 - Always available with **numpy**: `static` (the rule's static score),
   `rule_prior` (smoothed per-rule label frequency from the training fold),
   `naive_bayes` (the production model family, same features and flat prior), and
@@ -65,6 +62,13 @@ python3 scripts/risk_benchmark.py risk-export.jsonl \
 - Optional: `forest` needs `scikit-learn`; `tabpfn` needs the `tabpfn` package
   and downloads its pretrained weights. Missing packages are reported, not
   silently skipped.
+
+For the unseen-rule view:
+
+```sh
+python3 scripts/risk_benchmark.py risk-export.jsonl \
+  --ablate-prefix rule: --leave-one-rule-out
+```
 
 ## Using a Hugging Face model
 

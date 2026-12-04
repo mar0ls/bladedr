@@ -5,10 +5,8 @@ package scan
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"bladedr/internal/store"
 )
@@ -19,39 +17,9 @@ import (
 // backing file is gone, which an expected_exe copied from that finding's
 // evidence.exe (stored by the probe without the suffix) never carries.
 func TestKillProcessCommandToleratesDeletedBinary(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "payload")
-	data, err := os.ReadFile("/bin/sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(exe, "30")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-
-	base := "/proc/" + itoa(cmd.Process.Pid)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if link, err := os.Readlink(base + "/exe"); err == nil && link == exe {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("child executable was not observable")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	cmd, exe, _ := startSleeper(t)
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
-	}
-	// Some restricted runner procfs implementations stop resolving /proc/PID/exe
-	// once the backing file is gone. The guard correctly refuses in that case
-	// because it cannot verify the executable; there is nothing to assert here.
-	if _, err := exec.Command("/bin/sh", "-c", "readlink /proc/"+itoa(cmd.Process.Pid)+"/exe").CombinedOutput(); err != nil {
-		t.Skip("procfs does not expose the deleted executable in this environment")
 	}
 
 	r := &Runner{}

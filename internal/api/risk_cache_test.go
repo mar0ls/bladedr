@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -312,7 +314,7 @@ func TestRiskExportRedactsIdentifiersConsistently(t *testing.T) {
 		t.Fatalf("redaction broke consistency: %+v %+v", rows[0], rows[1])
 	}
 	for _, row := range rows {
-		if row.HostID != "" || row.Title != "" {
+		if row.HostID != "" || row.Title != "" || row.Category != "" || len(row.Mitre) != 0 {
 			t.Fatalf("identifier leaked: %+v", row)
 		}
 		if row.RuleID == "secret-rule" || row.Group == "host:h1" || len(row.RuleID) != 16 {
@@ -333,6 +335,43 @@ func TestRiskExportRedactsIdentifiersConsistently(t *testing.T) {
 	}
 }
 
+// The fitted model is a per-deployment artifact; only an admin may download it.
+func TestRiskModelArtifactAdminOnly(t *testing.T) {
+	a, tokens := newTestAPI(t)
+	ctx := context.Background()
+	for _, o := range []*store.Observation{
+		{RuleID: "rule-real", DedupKey: "real", Status: store.ObsOpen, Verdict: "true_positive"},
+		{RuleID: "rule-noise", DedupKey: "noise", Status: store.ObsOpen, Verdict: "false_positive"},
+	} {
+		if _, err := a.Store.UpsertObservation(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := do(a, http.MethodGet, "/api/v1/risk/model", tokens[store.RoleAdmin], nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("model = %d: %s", res.Code, res.Body)
+	}
+	var got struct {
+		Format        string         `json:"format"`
+		Model         string         `json:"model"`
+		FeatureSchema string         `json:"feature_schema"`
+		ProdLabeled   int            `json:"prod_labeled"`
+		ClassDocs     map[string]int `json:"class_docs"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Format != "bladedr-risk-model" || got.Model != "multinomial_naive_bayes" {
+		t.Fatalf("artifact = %+v", got)
+	}
+	if got.FeatureSchema == "" || got.ProdLabeled != 2 || got.ClassDocs["true_positive"] != 1 {
+		t.Fatalf("artifact figures = %+v", got)
+	}
+	if res := do(a, http.MethodGet, "/api/v1/risk/model", tokens[store.RoleOperator], nil); res.Code != http.StatusForbidden {
+		t.Fatalf("operator model = %d, want 403", res.Code)
+	}
+}
+
 // The second stats request should reuse the training labels rather than query the
 // store again: the per-class windows are the expensive part of the endpoint.
 func TestRiskStatsCachesTrainingLabels(t *testing.T) {
@@ -346,5 +385,83 @@ func TestRiskStatsCachesTrainingLabels(t *testing.T) {
 	}
 	if len(st.filters) != 2 {
 		t.Fatalf("ListObservations calls = %d, want 2 (one per class, cached on the second request)", len(st.filters))
+	}
+}
+
+// Rule ids and lab groups come from a small public set, so a redacted value must not
+// be reproducible from the original, and two exports must not be joinable.
+func TestRedactionIsKeyedPerExport(t *testing.T) {
+	row := riskExportRow{RuleID: "deleted-running-binary", Group: "lab:T1053.003", Features: []string{"rule:deleted-running-binary"}}
+	redact := func() riskExportRow {
+		t.Helper()
+		red, err := newRedactor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return red.row(row)
+	}
+	first, second := redact(), redact()
+	if first.RuleID == second.RuleID || first.Group == second.Group {
+		t.Fatalf("redaction is reproducible across exports: %+v %+v", first, second)
+	}
+	unkeyed := sha256.Sum256([]byte("rule\x00" + row.RuleID))
+	if first.RuleID == hex.EncodeToString(unkeyed[:8]) {
+		t.Fatal("rule id recoverable by hashing the public rule list")
+	}
+	if row.Features[0] != "rule:deleted-running-binary" {
+		t.Fatalf("redaction modified the source row: %v", row.Features)
+	}
+}
+
+// A verdict that lands after the inputs were read must not be hidden behind a fit
+// or a report computed without it.
+func TestRiskCacheDiscardsResultsFromStaleInputs(t *testing.T) {
+	a, _ := newTestAPI(t)
+	ctx := context.Background()
+	inputs := func() riskInputs {
+		t.Helper()
+		lab, gen, err := a.labDataset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := a.riskInputs(ctx, lab, gen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	stale := inputs()
+	for _, o := range []*store.Observation{
+		{RuleID: "rule-real", DedupKey: "real", Verdict: "true_positive"},
+		{RuleID: "rule-noise", DedupKey: "noise", Verdict: "false_positive"},
+	} {
+		if _, err := a.Store.UpsertObservation(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.invalidateRiskCache()
+	a.cachedRiskModel(stale)
+	a.cachedRiskStats(stale)
+
+	fresh := inputs()
+	if !a.cachedRiskModel(fresh).Trained() {
+		t.Fatal("a model fitted from stale inputs was cached")
+	}
+	if got := a.cachedRiskStats(fresh).Labeled; got != 2 {
+		t.Fatalf("cached report labelled = %d, want 2", got)
+	}
+}
+
+// With augmentation on, the exported counts include synthetic rows; the artifact
+// has to say so.
+func TestRiskModelArtifactDeclaresAugmentation(t *testing.T) {
+	a, tokens := newTestAPI(t)
+	a.RiskAugment = true
+	res := do(a, http.MethodGet, "/api/v1/risk/model", tokens[store.RoleAdmin], nil)
+	var got struct {
+		Augmented bool `json:"augmented"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || !got.Augmented {
+		t.Fatalf("augmented not declared: %v %s", err, res.Body)
 	}
 }

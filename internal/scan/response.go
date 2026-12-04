@@ -102,9 +102,9 @@ func (r *Runner) responseCommand(host *store.Host, action *store.ResponseAction)
 		// readlink on /proc/$pid/exe appends " (deleted)" when the backing file is
 		// gone — e.g. exactly what deleted-running-binary flags — while an analyst's
 		// expected_exe (naturally copied from that finding's evidence.exe, which the
-		// probe already stores without the suffix) never carries it. Plain readlink
-		// is also the portable choice: -f can return the /proc path itself when the
-		// target no longer exists.
+		// probe already stores without the suffix) never carries it. Plain readlink:
+		// the magic link needs no canonicalising, and -f resolves the suffixed name as
+		// a path.
 		inspect := `pid=` + pid + `; if [ ! -e "/proc/$pid" ]; then echo "process $pid already absent"; exit 0; fi; ` +
 			`actual=$(readlink "/proc/$pid/exe") || exit 1; actual="${actual% (deleted)}"; printf 'pid=%s exe=%s\n' "$pid" "$actual"; ` +
 			`[ "$actual" = ` + expected + ` ] || { echo "executable mismatch; refusing" >&2; exit 1; }`

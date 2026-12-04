@@ -67,6 +67,65 @@ func TestRiskExportStreamsAndWritesPrivateFile(t *testing.T) {
 	}
 }
 
+func TestRiskExportTightensExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "export.jsonl")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &client{base: "https://control.example", http: &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}\n")), Header: make(http.Header)}, nil
+		}),
+	}}
+	if err := riskCmd(c, []string{"export", "--out", path}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestRiskModelExport(t *testing.T) {
+	const body = `{"format":"bladedr-risk-model","vocab":7}`
+	c := &client{base: "https://control.example", token: "secret", http: &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/api/v1/risk/model" || r.Method != http.MethodGet {
+				t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		}),
+	}}
+	var out bytes.Buffer
+	if err := riskCmd(c, []string{"model", "export"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != body {
+		t.Fatalf("model export = %q", out.String())
+	}
+	// The documented form: --out after "export" has to reach the file.
+	path := filepath.Join(t.TempDir(), "model.json")
+	out.Reset()
+	if err := riskCmd(c, []string{"model", "export", "--out", path}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil || string(written) != body || out.Len() != 0 {
+		t.Fatalf("--out ignored: file %q (%v), stdout %q", written, err, out.String())
+	}
+	for _, args := range [][]string{{"model"}, {"model", "export", "stray", "--out", path}, {"export", "stray"}} {
+		if err := riskCmd(c, args, io.Discard, io.Discard); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+	}
+}
+
 func TestResponsesRequestDefaultsToDryRunAndParsesParams(t *testing.T) {
 	var request map[string]any
 	c := &client{base: "https://control.example", token: "secret", http: &http.Client{

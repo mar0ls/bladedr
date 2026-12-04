@@ -1,7 +1,8 @@
 # Deploying bladedr
 
 How to run the control plane for real. The [README](../README.md) covers what the
-pieces are; this is about wiring them up. Current release: **0.9.7**.
+pieces are; this is about wiring them up. The [user manual](user-manual.pdf)
+covers day-to-day use. Current release: **0.9.8**.
 
 - [Layout](#layout)
 - [Requirements](#requirements)
@@ -68,13 +69,13 @@ compiled in. You need no checkout of this repository.
 ```sh
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.7/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/compose.example.yml
 ```
 
 **2. Create `.env`**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.7 -keygen
+docker run --rm mar0ls/bladedr:0.9.8 -keygen
 # BLADEDR_NODE_KEY=…   # private (node) — keep secret
 # public_key=…         # seals credentials
 
@@ -89,7 +90,7 @@ chmod 600 .env
 ```
 
 Prefer a template? [`.env.example`](.env.example) lists every setting with how to fill it
-in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.7/docs/.env.example`),
+in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/.env.example`),
 and covers both compose files.
 
 Back up `BLADEDR_NODE_KEY` somewhere other than this machine **now**. It is the only
@@ -171,7 +172,7 @@ password.
 **2. Binaries**
 
 ```sh
-V=v0.9.7; ARCH=amd64     # or arm64 — the control plane's own architecture
+V=v0.9.8; ARCH=amd64     # or arm64 — the control plane's own architecture
 base=https://github.com/mar0ls/bladedr/releases/download/$V
 cd "$(mktemp -d)"
 for f in bladedr-server.linux-$ARCH bladectl.linux-$ARCH \
@@ -286,7 +287,7 @@ and forgets every credential on restart.
 
 ```sh
 bladedr-server -keygen                       # binary
-docker run --rm mar0ls/bladedr:0.9.7 -keygen # image
+docker run --rm mar0ls/bladedr:0.9.8 -keygen # image
 ```
 
 Sensor tokens need no such care: they're per-host, the server stores only digests, and
@@ -401,13 +402,28 @@ External rule files or stored overrides of `exec-from-world-writable` and
 details. Older probes still match the rule without the new fields. Historical findings
 cannot acquire evidence for processes already gone.
 
+### Blind flag and redacted exports (0.9.8)
+
+No migration. 0.9.7 recorded every verdict from the Findings page as blind,
+including findings whose priority the risk queue displays. From 0.9.8 only the
+queue's blind sample is recorded that way. If analysts used both pages under
+0.9.7, the stored sample is not trustworthy; reset it, which keeps every verdict
+and only empties the agreement report:
+
+```sql
+UPDATE observations SET verdict_blind = false WHERE verdict_blind;
+```
+
+Files written by `bladectl risk export --redact` under 0.9.7 used unkeyed hashes:
+rule ids and lab technique ids can be recovered from them by hashing the public
+candidates. Do not treat those files as anonymised; export again.
+
 ### Blind verdicts — migration 0013 (0.9.7)
 
 Additive: 0013 adds `observations.verdict_blind`, default false. Existing verdicts
-are treated as non-blind, so the blind agreement sample starts empty; triage from
-the console (which records blind) or send `blind=true` explicitly once the
-clients that show the ranking are known. No historical status or verdict is
-changed.
+are treated as non-blind, so the blind agreement sample starts empty and fills as
+new verdicts arrive. API clients send `blind: true` only if they never showed the
+model priority for that finding. No historical status or verdict is changed.
 
 ### Migrations 0011 and 0012 (0.9.2)
 

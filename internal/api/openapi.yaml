@@ -150,7 +150,7 @@ paths:
         '409': {description: Remediation resolution requires a true_positive verdict}
         '400': {description: Invalid assessment or combined status and verdict update}
   /api/v1/observations/bulk:
-    post: {operationId: bulkTriageObservations, description: Best-effort status aliases use the same disposition transitions as PATCH. Rejected rows remain unchanged., requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Number of successfully updated findings}}}
+    post: {operationId: bulkTriageObservations, description: "Best-effort status aliases use the same disposition transitions as PATCH. Rejected rows remain unchanged. The body is {ids, status, blind}; blind applies to every id and has the same meaning as on PATCH.", requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Number of successfully updated findings}}}
   /api/v1/rules:
     get: {operationId: listRules, responses: {'200': {description: User rules}}}
     post: {operationId: createRule, requestBody: {required: true, content: {application/yaml: {schema: {type: string}}, text/yaml: {schema: {type: string}}}}, responses: {'201': {description: Rule created}}}
@@ -213,8 +213,8 @@ paths:
       description: >-
         Admin-only JSONL export of the labelled corpus: production feature tokens and the
         validation group Evaluate uses, with no raw evidence. Intended for offline benchmarks;
-        see docs/risk-benchmark.md. redact=true hashes ids, rule ids and groups consistently
-        and blanks host_id/title.
+        see docs/risk-benchmark.md. redact=true replaces ids, rule ids and groups with HMACs
+        under a random per-export key and blanks host_id, title, category and mitre.
       parameters:
         - {name: redact, in: query, schema: {type: boolean}}
       responses:
@@ -223,6 +223,19 @@ paths:
           content:
             application/x-ndjson:
               schema: {type: string}
+  /api/v1/risk/model:
+    get:
+      operationId: exportRiskModel
+      description: >-
+        Admin-only JSON artifact of the fitted Naive Bayes scorer: feature schema, class
+        counts and per-feature counts, without observations or evidence. It is a
+        per-deployment artifact, not a default model; see docs/risk-model.md.
+      responses:
+        '200':
+          description: Fitted model artifact
+          content:
+            application/json:
+              schema: {type: object}
   /api/v1/users:
     get: {operationId: listUsers, responses: {'200': {description: Users}}}
     post: {operationId: createUser, requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: User created}}}
@@ -432,6 +445,7 @@ components:
         dedup_key: {type: string}
         status: {$ref: '#/components/schemas/ObservationStatus'}
         verdict: {type: string, enum: [unknown, true_positive, false_positive], description: Independent analyst assessment used for ML; workflow status does not label training data.}
+        verdict_blind: {type: boolean, description: Present and true when the verdict was recorded without the model priority on screen.}
         first_seen: {type: string, format: date-time}
         last_seen: {type: string, format: date-time}
         count: {type: integer}

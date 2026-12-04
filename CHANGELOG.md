@@ -3,6 +3,59 @@
 Notable changes. Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [SemVer](https://semver.org).
 
+## [0.9.8] - 2026-12-04
+
+Fixes the risk queue and the redacted export from 0.9.7, adds an export of the
+fitted model and ships a user manual. No migration. Replace the image.
+
+**If you used 0.9.7:** files made with `--redact` can be reversed for rule and lab
+technique ids, so export them again. If analysts used both the Findings page and
+the risk queue, empty the blind sample; see
+[docs/deployment.md](docs/deployment.md#blind-flag-and-redacted-exports-098).
+
+### Added
+
+- User manual in LaTeX and PDF: [docs/user-manual.pdf](docs/user-manual.pdf),
+  rebuilt with `make manual`.
+- Admin-only `GET /api/v1/risk/model` and `bladectl risk model export` serialise
+  the fitted Naive Bayes counts with the feature schema and training-set
+  provenance. The artifact is per-deployment and documented in
+  [docs/risk-model.md](docs/risk-model.md); it is not loaded back automatically.
+  The `augmented` field says whether the counts include synthetic rows.
+
+### Security
+
+- `redact=true` on the risk export used unkeyed hashes of values from small public
+  sets. It now uses HMAC-SHA-256 under a random per-export key and also drops
+  `category` and `mitre`. Redacted files from different exports can no longer be
+  joined on ids.
+- `bladectl ... --out` left the mode of an existing file unchanged; regular files
+  are now set to 0600.
+
+### Changed
+
+- Only verdicts on the risk queue's blind sample are recorded as blind. The
+  Findings page used to send `blind: true` for every finding, including those
+  whose priority the queue displays.
+
+### Fixed
+
+- The risk queue printed the 0–1 probability as a percentage under the priority
+  (a priority of 67 over "1%"). The duplicate figure is gone.
+- The risk queue ranked only the 200 most recently seen open findings. It now
+  ranks all of them and says when the list shown is truncated.
+- A verdict written while the risk model or report was being computed could leave
+  the stale result cached for up to 30 seconds.
+- Process evidence could be reported as stable when a process exited, or
+  re-executed a replacement at the same path, during collection. 0.9.7 had
+  loosened this check to get past a CI failure whose real cause was the test's
+  `sleep` (uutils) exiting once its file was deleted.
+- `risk_benchmark.py` rejects an unknown `--models` name instead of failing with a
+  traceback.
+- Release notes named a `v`-prefixed image tag that does not exist.
+- Released binaries other than the first were stamped `vcs.modified=true`.
+- Three staging-directory tests failed on macOS.
+
 ## [0.9.7] - 2026-12-03
 
 Risk triage now records whether an analyst saw the model's ranking when making a
@@ -31,7 +84,7 @@ so the agreement sample starts empty until new labels arrive. Replace the image.
 - Per-rule labelled counts, positive share, static score and fleet-only figures in
   `/risk/stats` (`rules`).
 - Cached risk labels, model and evaluation. Verdict, disposition, host-deletion and
-  retention writes invalidate them; the 30-second TTL covers another server
+  API-triggered retention writes invalidate them; the 30-second TTL covers another server
   instance sharing the database.
 
 ### Changed

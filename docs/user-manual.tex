@@ -1,0 +1,691 @@
+% bladedr user manual.
+% Build from the repository root with:  make manual
+\documentclass[11pt,a4paper,oneside]{report}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks,bookmarksnumbered]{hyperref}
+
+\newcommand{\bversion}{0.9.8}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\definecolor{codebg}{gray}{0.95}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  framerule=0pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+  showstringspaces=false,
+  aboveskip=0.8em,
+  belowskip=0.6em
+}
+\usepackage{textcomp}
+\setlist{itemsep=0.25em,topsep=0.4em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.6em}
+\titleformat{\chapter}[hang]{\LARGE\bfseries}{\thechapter}{0.8em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{1.2em}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{bladedr \bversion}
+\fancyhead[R]{User manual}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+\emergencystretch=3em
+
+\hypersetup{pdftitle={bladedr user manual},pdfsubject={Installation and operation}}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{5cm}
+{\Huge\bfseries bladedr\par}
+\vspace{0.8cm}
+{\Large Agentless threat detection and response for Linux\par}
+\vspace{1.6cm}
+{\LARGE User manual\par}
+\vspace{0.4cm}
+{\large Version \bversion\par}
+\vfill
+{\normalsize Licensed under GPL-3.0. Source: \url{https://github.com/mar0ls/bladedr}\par}
+\end{titlepage}
+
+\tableofcontents
+
+% ---------------------------------------------------------------------------
+\chapter{Overview}
+
+bladedr scans Linux hosts over SSH, evaluates detection rules against what it
+finds, and collects the results in one place for triage. Nothing stays installed
+on a scanned host. An optional eBPF sensor adds runtime events on hosts you choose.
+
+\section{Components}
+
+\begin{longtable}{@{}L{3.4cm}L{11.6cm}@{}}
+\toprule
+Component & Role \\
+\midrule
+\endhead
+\code{bladedr-server} & Control plane: inventory, scan queue, rules, REST API, web console. \\
+\code{bladedr-probe} & Static collector uploaded to a target for the length of one scan. \\
+\code{bladedr-sensor} & Optional eBPF tier (Beta): a wrapper around Tetragon that posts events to the server. \\
+\code{bladectl} & Command-line client for the API. \\
+ParadeDB & PostgreSQL with \code{pg_search}; the production database. \\
+\bottomrule
+\end{longtable}
+
+\section{What it does and does not promise}
+
+An agentless scan is a point-in-time look at a host. An exec, an injection or a
+network connection that starts and ends between two scans is not seen unless the
+eBPF tier is enabled. Rules find what they are written to find; the file
+\code{COVERAGE.md} in the repository lists what is implemented and what is missing.
+
+\section{Stability}
+
+\begin{longtable}{@{}L{3cm}L{12cm}@{}}
+\toprule
+Level & Parts \\
+\midrule
+\endhead
+Stable & Server, probe, SSH scanning, rule engine, REST API, Postgres storage, authentication and audit, triage and baseline, export, web console. \\
+Beta & eBPF sensor and its deployment, response actions, \code{bladectl}. \\
+Experimental & Risk scoring, training on lab datasets, retention and archive. \\
+\bottomrule
+\end{longtable}
+
+% ---------------------------------------------------------------------------
+\chapter{Installation}
+
+\section{Requirements}
+
+\textbf{Control plane:} Docker with the Compose plugin, or a linux/amd64 or
+linux/arm64 machine for the release binaries; ParadeDB; outbound SSH to every
+host to be scanned.
+
+\textbf{Each scanned host:} Linux on amd64 or arm64; SSH access with a key or
+password; \code{flock} (from util-linux); a writable \code{/tmp}. Root or sudo is
+optional. Without it a scan completes as \code{partial}, because the probe cannot
+read \code{/dev/kmsg} or other users' processes.
+
+\textbf{eBPF sensor hosts:} Docker, a kernel with BTF
+(\code{/sys/kernel/btf/vmlinux}), sudo for the SSH account, network access to the
+server, and your own Tetragon policies.
+
+\section{Docker Compose}
+
+\begin{lstlisting}[language=bash]
+mkdir -p /opt/bladedr && cd /opt/bladedr
+curl -fsSLo compose.yml \
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/compose.example.yml
+
+docker run --rm mar0ls/bladedr:0.9.8 -keygen   # prints BLADEDR_NODE_KEY
+
+cat > .env <<EOF
+BLADEDR_NODE_KEY=<the private key printed above>
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+EOF
+chmod 600 .env
+
+docker compose up -d
+docker compose logs server | grep -E 'listening|GENERATED password'
+\end{lstlisting}
+
+The console listens on \code{127.0.0.1:8080} and speaks plaintext HTTP. Put a TLS
+reverse proxy in front of it, or reach it through an SSH tunnel:
+
+\begin{lstlisting}[language=bash]
+ssh -L 8080:127.0.0.1:8080 you@control-plane
+# then open http://localhost:8080/ui
+\end{lstlisting}
+
+\textbf{HTTPS from the container.} \code{docs/compose.tls.example.yml} generates a
+self-signed certificate on first start and serves
+\code{https://<host>:8389/ui}. It requires \code{BLADEDR_ADMIN_PASSWORD}; set
+\code{TLS_DNS} or \code{TLS_IP} to the name you will type in the browser.
+\code{bladectl} and the sensor verify the certificate, so add it to the trust
+store of the machines that run them.
+
+\section{Release binaries and systemd}
+
+Download the binaries and \code{SHA256SUMS} from the GitHub release, verify them,
+and install the server, the CLI and the probe and sensor files for both
+architectures. The server needs to be told where the probes are:
+
+\begin{lstlisting}
+# /etc/bladedr/server.env   (mode 0600)
+BLADEDR_DATABASE_URL=postgres://bladedr:<password>@<db-host>:5432/bladedr
+BLADEDR_NODE_KEY=<from: bladedr-server -keygen>
+BLADEDR_PROBE_LINUX_AMD64=/usr/local/lib/bladedr/bladedr-probe.linux-amd64
+BLADEDR_PROBE_LINUX_ARM64=/usr/local/lib/bladedr/bladedr-probe.linux-arm64
+\end{lstlisting}
+
+The complete unit file and the step-by-step commands are in
+\code{docs/deployment.md}.
+
+\section{The node key}
+
+\code{BLADEDR_NODE_KEY} decrypts the stored SSH credentials and MFA secrets. Back
+it up separately from the database. If it is lost, no stored credential can be
+recovered. If it is not set, the server creates a temporary key and the
+credentials are unusable after a restart.
+
+\section{Trying it without a database or targets}
+
+From a source checkout with Go 1.26, the server can run in memory against a
+bundled snapshot of a compromised host:
+
+\begin{lstlisting}[language=bash]
+make build
+BLADEDR_ADMIN_PASSWORD=dev-password \
+BLADEDR_PROBE_BIN=./bin/bladedr-probe \
+BLADEDR_PROBE_EXTRA="--snapshot-file testdata/malicious-snapshot.json" \
+  ./bin/bladedr-server
+\end{lstlisting}
+
+All state is lost when the process stops.
+
+% ---------------------------------------------------------------------------
+\chapter{First steps}
+
+\section{Sign in}
+
+Open \code{/ui/login} and sign in as \code{admin}. A generated password is printed
+once in the server log and must be changed at first sign-in; until then every
+other page and API call is refused.
+
+\section{Command line and API access}
+
+\begin{lstlisting}[language=bash]
+export BLADEDR_SERVER_URL=http://localhost:8080
+BLADEDR_PASSWORD=... bladectl login --username admin    # prints a token
+export BLADEDR_TOKEN=<token>
+export AUTH="Authorization: Bearer $BLADEDR_TOKEN"
+\end{lstlisting}
+
+Add \code{--otp 123456} to \code{login} for an account with TOTP enabled.
+
+\section{Add a host}
+
+In the console, open \textbf{Hosts} and fill in the address, SSH port, user,
+authentication type (password or private key), architecture and scan mode. The
+secret is sealed with the node key and can never be read back. An optional sudo
+password lets a non-root account run the probe as root.
+
+The same from the shell, with the credential created first:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/credentials" \
+  -d '{"name":"scan","username":"scanner","auth_type":"ssh_key",
+       "secret":"<PEM private key>"}'
+
+bladectl hosts add --hostname web-01 --ip 10.0.0.5 \
+  --credential <credential-id> --arch amd64
+\end{lstlisting}
+
+The host's SSH key is pinned on the first connection. Make the first scan over a
+network path you trust.
+
+\section{Run a scan}
+
+Press \textbf{Scan} on the Hosts page, or:
+
+\begin{lstlisting}[language=bash]
+bladectl scans start <host-id>        # returns a job id
+bladectl scans status <job-id>        # queued, running, succeeded, failed
+bladectl findings list --host <host-id>
+\end{lstlisting}
+
+The first scan of a host records its baseline. Findings about changes
+(\code{baseline-new-*}) can appear from the second scan on.
+
+% ---------------------------------------------------------------------------
+\chapter{The web console}
+
+\begin{longtable}{@{}L{2.8cm}L{12.2cm}@{}}
+\toprule
+Page & Use \\
+\midrule
+\endhead
+Overview & Counts by status and severity, most frequent MITRE techniques, rules and hosts among open findings. \\
+Findings & Search and filter findings, triage one or many. \\
+Risk queue & Open findings ordered by the risk model, plus a blind review sample. \\
+Hosts & Add, edit, tag, scan and delete hosts; enable or disable the sensor. \\
+Schedules & Recurring scans of all hosts, one host or a collection. \\
+Rules & Built-in and custom rules; add, disable or delete. \\
+Policies & eBPF policies known to the server. \\
+Users & Accounts and roles (administrators only). \\
+Audit & Security-relevant events (administrators only). \\
+\bottomrule
+\end{longtable}
+
+% ---------------------------------------------------------------------------
+\chapter{Findings and triage}
+
+Each finding has a \textbf{status}, which tracks the work, and a \textbf{verdict},
+which records the analyst's judgement and trains the risk model. They are separate.
+
+\begin{longtable}{@{}L{4.6cm}L{3.2cm}L{6.8cm}@{}}
+\toprule
+Button & Status & Verdict \\
+\midrule
+\endhead
+Take ownership & acknowledged & unchanged \\
+Confirm finding & acknowledged & \code{true_positive} \\
+Close as FP & \code{false_positive} & \code{false_positive} \\
+Resolved after remediation & resolved & unchanged; requires \code{true_positive} \\
+Close inconclusive & resolved & \code{unknown} \\
+Reopen & open & unchanged \\
+\bottomrule
+\end{longtable}
+
+\textbf{Change assessment} on a finding changes only the verdict and leaves the
+status as it is. \emph{Close inconclusive} records that the evidence was not
+sufficient; it does not say the host is clean.
+
+Bulk triage applies one status to the selected rows. Rows that cannot take it,
+for example \emph{resolve} without a confirmed verdict, stay unchanged and the
+console reports how many were updated.
+
+A closed finding that disappears from scans and returns after
+\code{BLADEDR_REOPEN_AFTER} (24 hours by default) is reopened.
+
+\section{Searching}
+
+The search box looks through titles, rules and evidence. From the shell:
+
+\begin{lstlisting}[language=bash]
+bladectl findings list --query rootkit --severity critical --status open
+bladectl findings triage <finding-id> acknowledged
+\end{lstlisting}
+
+Long lists are paged: pass the value of the \code{X-Next-Cursor} response header
+as \code{--cursor}.
+
+% ---------------------------------------------------------------------------
+\chapter{Rules, baseline and drift}
+
+\section{Rule layers}
+
+Rules are YAML with CEL expressions. Three layers are merged and a later layer
+wins for the same \code{id}:
+
+\begin{enumerate}
+\item rules built into the binary;
+\item files in \code{BLADEDR_RULES_DIR};
+\item rules stored through the console or API.
+\end{enumerate}
+
+\section{Writing a rule}
+
+\begin{lstlisting}
+id: my-loader-watch
+title: "Process named loader"
+category: process
+severity: medium
+foreach: processes
+when: 'item.comm == "loader"'
+evidence: { pid: item.pid, comm: item.comm }
+\end{lstlisting}
+
+Save it as \code{rule.yaml} and send it:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -X POST "$BLADEDR_SERVER_URL/api/v1/rules" \
+  --data-binary @rule.yaml
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X PATCH "$BLADEDR_SERVER_URL/api/v1/rules/my-loader-watch" \
+  -d '{"enabled":false}'
+\end{lstlisting}
+
+The rule is checked when saved and used from the next scan. Collections available
+to \code{foreach} include \code{processes}, \code{listening_sockets},
+\code{persistence.*}, \code{kernel_modules}, \code{suspicious_files},
+\code{accounts}, \code{kernel_log}, \code{pam_modules}, \code{pth_files},
+\code{immutable_files} and \code{hidden_modules}.
+
+\section{Baseline and fleet rarity}
+
+For each host the server keeps a baseline of listening ports, kernel modules,
+accounts, authorized keys, cron entries and systemd units, and raises a finding
+for anything new. Items present on only a small part of the fleet raise
+low-severity \code{fleet-rare-*} leads. To accept the current state as the new
+baseline, reset it; the next scan records it again:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -X DELETE \
+  "$BLADEDR_SERVER_URL/api/v1/hosts/<host-id>/baseline"
+\end{lstlisting}
+
+% ---------------------------------------------------------------------------
+\chapter{Schedules, tags and collections}
+
+The Schedules page runs scans at an interval such as \code{15m} or \code{1h}. The
+shortest accepted interval is five minutes. A schedule targets all hosts, one
+host or a collection.
+
+A collection is a named group of hosts. A dynamic collection contains every host
+whose tags match:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/collections" \
+  -d '{"name":"production","dynamic":true,"match_tags":{"env":"prod"}}'
+
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/schedules" \
+  -d '{"name":"prod-hourly","collection_id":"<id>","interval":"1h"}'
+\end{lstlisting}
+
+% ---------------------------------------------------------------------------
+\chapter{Risk scoring (experimental)}
+
+A Naive Bayes model estimates how likely an analyst is to confirm a finding, from
+the rule, the source and structural properties of the evidence. It orders the
+queue. It never detects anything and never hides a finding.
+
+Until verdicts of both kinds exist, the model is untrained and the static score of
+the rule is used.
+
+\section{The risk queue}
+
+\textbf{Risk queue} ranks every open finding that matches the filter and shows the
+200 with the highest priority, from 0 to 100, with the features that contributed
+most.
+
+A fixed one in five findings forms the \textbf{blind sample}. It is listed
+separately (up to 50 rows) with the priority hidden. Only verdicts on these
+findings are recorded as blind, whether you enter them here or on the Findings
+page. They show how well the model agrees with analysts who did not see its
+answer. The API still returns a priority for every finding: a client that shows it
+must not send \code{blind: true}.
+
+\section{Reading the statistics}
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" "$BLADEDR_SERVER_URL/api/v1/risk/stats"
+\end{lstlisting}
+
+\begin{longtable}{@{}L{4.4cm}L{10.6cm}@{}}
+\toprule
+Field & Meaning \\
+\midrule
+\endhead
+\code{trustworthy}, \code{reason} & Whether the labelled set passes the size and quality gates, and why not. \\
+\code{cv_roc_auc}, \code{cv_balanced_accuracy} & Cross-validation with related findings kept in one fold. \\
+\code{blind_*} & The same measures on blind verdicts only; withheld below five of each class. \\
+\code{logistic} & A logistic-regression challenger under the same protocol; it does not score findings. \\
+\code{rules} & Labelled counts per rule: the simple baseline the model competes with. \\
+\bottomrule
+\end{longtable}
+
+Trust requires at least 30 confirmed labels of each class from your own fleet.
+The figures measure agreement with past triage, not ground truth.
+
+\section{Exports}
+
+Both commands need an administrator token. Files are written with mode 0600.
+
+\begin{lstlisting}[language=bash]
+bladectl risk export --out risk-export.jsonl
+bladectl risk export --redact --out risk-export-redacted.jsonl
+bladectl risk model export --out risk-model.json
+\end{lstlisting}
+
+\code{--redact} replaces identifiers with values keyed by a random secret that is
+discarded after the export, and removes host id, title, category and MITRE ids.
+Severity, score, labels and structural features remain, so treat a redacted file
+as less sensitive, not as anonymous. The model file is specific to your
+deployment and is not loaded back by the server.
+
+The export can be used to compare other scorers offline; the script needs numpy:
+
+\begin{lstlisting}[language=bash]
+python3 scripts/risk_benchmark.py risk-export.jsonl
+python3 scripts/risk_benchmark.py risk-export.jsonl \
+  --ablate-prefix rule: --leave-one-rule-out
+\end{lstlisting}
+
+% ---------------------------------------------------------------------------
+\chapter{Response actions (Beta)}
+
+Response actions run commands as root on a monitored host. There is no free-form
+command: a request names one of four playbooks.
+
+\begin{longtable}{@{}L{4.2cm}L{6cm}L{4.4cm}@{}}
+\toprule
+Playbook & Effect & Parameters \\
+\midrule
+\endhead
+\code{kill_process} & Sends SIGTERM after checking the process still runs the expected executable. & \code{pid}, \code{expected_exe} \\
+\code{disable_systemd_unit} & Disables and stops a unit. & \code{unit} \\
+\code{isolate_host} & Default-drop nftables table that keeps SSH and the control plane reachable. & \code{control_plane_ip}, \code{control_plane_port} \\
+\code{restore_network} & Removes that table. & none \\
+\bottomrule
+\end{longtable}
+
+A request is a dry run unless you ask for execution, and nothing reaches the host
+until a \emph{different} administrator approves it.
+
+\begin{lstlisting}[language=bash]
+bladectl responses request --host <host-id> --playbook kill_process \
+  --param pid=4242 --param expected_exe=/usr/bin/xmrig --execute
+
+bladectl responses approve <action-id>      # as another administrator
+bladectl responses reject --reason "wrong host" <action-id>
+bladectl responses status <action-id>
+\end{lstlisting}
+
+For \code{isolate_host} the control plane address must be a literal IP, given as a
+parameter or through \code{BLADEDR_SERVER_URL}. With only one administrator,
+\path{BLADEDR_RESPONSE_ALLOW_SELF_APPROVAL=true} removes the second-person check;
+one stolen session is then enough to run these commands on any host.
+
+% ---------------------------------------------------------------------------
+\chapter{eBPF sensor (Beta)}
+
+The sensor loads Tetragon TracingPolicies on a host and sends each match to the
+server as a finding with source \code{ebpf_sensor}. \textbf{bladedr ships no
+policies.} Put your own YAML files in a directory and set
+\code{BLADEDR_POLICY_DIR}; set \code{BLADEDR_SERVER_URL} to an address the hosts
+can reach. Restart the server after changing policies.
+
+Enable the sensor with the button on the Hosts page. From a source checkout there
+is also a script:
+
+\begin{lstlisting}[language=bash]
+make sensor
+BLADEDR_TOKEN=<admin token> BLADEDR_SERVER=https://bladedr.example \
+BLADEDR_POLICY_DIR=./policies \
+  scripts/deploy-sensor.sh user@host <host-id>
+\end{lstlisting}
+
+Each host gets its own ingest token; the server stores only a digest of it.
+Tetragon refuses the whole set if one policy fails to load, for example because
+the kernel does not export a referenced symbol.
+
+% ---------------------------------------------------------------------------
+\chapter{Exporting findings}
+
+Findings can be downloaded as ECS records, one JSON object per line, from the
+\code{/api/v1/export/ecs} endpoint. They can also be pushed to a target as they are recorded
+(administrators only). Target types are \code{webhook}, \code{elasticsearch} and
+\code{syslog}. Secrets go in the \code{secret} field, never in \code{config}.
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/export-targets" \
+  -d '{"name":"siem","type":"syslog",
+       "config":{"network":"tcp","address":"siem.example:514"}}'
+
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/export-targets" \
+  -d '{"name":"es","type":"elasticsearch",
+       "config":{"url":"https://es.example:9200","index":"bladedr"},
+       "secret":"<API key>"}'
+\end{lstlisting}
+
+Deliveries that cannot be made are listed at \code{/api/v1/export-dlq} and can be
+retried with \code{POST /api/v1/export-dlq/<id>/retry}.
+
+% ---------------------------------------------------------------------------
+\chapter{Users and security}
+
+\section{Roles}
+
+\begin{longtable}{@{}L{2.6cm}L{12.4cm}@{}}
+\toprule
+Role & May \\
+\midrule
+\endhead
+viewer & Read, and manage the own password and MFA. \\
+operator & Also triage, scan, manage rules, hosts and sensors. \\
+admin & Everything, including users, credentials, response decisions, export targets, retention, audit and risk exports. \\
+\bottomrule
+\end{longtable}
+
+\section{Two-factor authentication}
+
+TOTP is optional per account and requires a configured node key. Enrol through
+the API, add the returned secret to an authenticator, then confirm with a code:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/me/mfa/setup" \
+  -d '{"password":"<current password>"}'
+
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X POST "$BLADEDR_SERVER_URL/api/v1/me/mfa/confirm" \
+  -d '{"code":"123456"}'
+\end{lstlisting}
+
+\section{How a scan protects the target}
+
+The probe is staged in \code{/tmp/.bladedr}, which must have mode 0700 and belong
+to the scan account. A cached probe is reused only if its SHA-256 matches. When
+the probe runs under sudo it is first copied to a root-owned directory and
+verified again. A host-side lock prevents two collectors from running at once.
+
+\section{Protecting the control plane}
+
+The server can log in to every monitored host. Keep its environment file at mode
+0600, use TLS, give scan accounts only the rights you need, and keep
+\code{/healthz}, \code{/readyz} and \code{/metrics}, which need no
+authentication, off untrusted networks. Behind a reverse proxy set
+\code{BLADEDR_SECURE_COOKIES=1} and \code{BLADEDR_TRUSTED_PROXY_CIDRS}.
+
+% ---------------------------------------------------------------------------
+\chapter{Operations}
+
+\section{Backup and restore}
+
+A backup is the database dump \emph{and} the node key.
+
+\begin{lstlisting}[language=bash]
+docker compose exec -T db pg_dump -U bladedr bladedr > bladedr-$(date +%F).sql
+\end{lstlisting}
+
+Restore the dump into an empty ParadeDB instance and start the server with the
+same node key.
+
+\section{Upgrading}
+
+Back up, then replace the image tag in \code{compose.yml} and run
+\code{docker compose pull && docker compose up -d}. With binaries, replace the
+server and both probes together. Migrations run at startup and cannot be rolled
+back. Afterwards check \code{/readyz} and run one scan.
+
+\textbf{Coming from 0.9.7.} That version recorded every verdict from the Findings
+page as blind. If analysts also used the Risk queue, empty the agreement sample
+(verdicts are kept):
+
+\begin{lstlisting}[language=SQL]
+UPDATE observations SET verdict_blind = false WHERE verdict_blind;
+\end{lstlisting}
+
+Redacted exports made with 0.9.7 can be reversed for rule and lab technique ids.
+Export them again.
+
+\section{Retention}
+
+Set \code{BLADEDR_RETENTION_OBSERVATIONS}, \code{_SCANS}, \code{_AUDIT} and
+\code{_ARCHIVE} to a duration of at least one hour to move old records to the
+archive and later delete them. All are disabled by default.
+
+\section{Troubleshooting}
+
+\begin{longtable}{@{}L{5.8cm}L{9.2cm}@{}}
+\toprule
+Symptom & Cause and action \\
+\midrule
+\endhead
+\code{no probe binary configured for arch} & Set \code{BLADEDR_PROBE_LINUX_AMD64} or \code{_ARM64}. \\
+Scan is \code{partial} & The account lacks root or sudo, or a collector failed; see the scan record. \\
+Scan fails on locking & \code{flock} is missing or another scan holds the lock. \\
+\code{staging dir ... has unsafe mode} & Someone else controls \code{/tmp/.bladedr}. Inspect it before removing it. \\
+Every request answers 403 after sign-in & The password must be changed first. \\
+Credential creation answers 503 & No node key is configured. \\
+Container unhealthy with TLS enabled & The built-in healthcheck uses HTTP; use the TLS compose file. \\
+Risk model not trained & Record at least one confirmed and one false-positive verdict. \\
+\bottomrule
+\end{longtable}
+
+% ---------------------------------------------------------------------------
+\appendix
+\chapter{Server configuration}
+
+\small
+\begin{longtable}{@{}L{7.6cm}L{3.3cm}L{4.2cm}@{}}
+\toprule
+Variable & Default & Meaning \\
+\midrule
+\endhead
+\code{BLADEDR_ADDR} & \code{:8080} & Listen address. \\
+\code{BLADEDR_DATABASE_URL} & unset & Postgres DSN; unset means in memory. \\
+\code{BLADEDR_NODE_KEY} & temporary & Key that seals credentials. \\
+\code{BLADEDR_ADMIN_USER} & \code{admin} & First administrator. \\
+\code{BLADEDR_ADMIN_PASSWORD} & generated & Its initial password. \\
+\code{BLADEDR_TLS_CERT}, \code{_KEY} & unset & Serve HTTPS. \\
+\code{BLADEDR_SECURE_COOKIES} & false & Force secure cookies. \\
+\code{BLADEDR_TRUSTED_PROXY_CIDRS} & unset & Proxies allowed to pass the client address. \\
+\code{BLADEDR_SERVER_URL} & unset & Address hosts use to reach the server. \\
+\code{BLADEDR_PROBE_LINUX_AMD64}, \code{_ARM64} & unset & Probe binaries for SSH scans. \\
+\code{BLADEDR_SENSOR_LINUX_AMD64}, \code{_ARM64} & unset & Sensor binaries. \\
+\code{BLADEDR_POLICY_DIR} & unset & Tetragon policies. \\
+\code{BLADEDR_RULES_DIR} & built in & Extra rule directory. \\
+\code{BLADEDR_SCAN_WORKERS} & 4 & Concurrent scans. \\
+\code{BLADEDR_SCAN_TIMEOUT} & 5m & Deadline per scan. \\
+\code{BLADEDR_SCHEDULER_TICK} & 30s & Schedule polling. \\
+\code{BLADEDR_EXPORT_WORKERS} & 2 & Concurrent deliveries. \\
+\code{BLADEDR_REOPEN_AFTER} & 24h & Reopen window; \code{off} disables. \\
+\path{BLADEDR_RESPONSE_ALLOW_SELF_APPROVAL} & false & One-administrator mode. \\
+\code{BLADEDR_RISK_DATASET} & \path{poligon/dataset.jsonl} & Lab examples; a missing file is ignored. \\
+\code{BLADEDR_RISK_AUGMENT} & false & Balance classes when fitting. \\
+\code{BLADEDR_LOG_FORMAT} & text & \code{json} for structured logs. \\
+\code{BLADEDR_LOG_LEVEL} & info & \code{debug} for more detail. \\
+\bottomrule
+\end{longtable}
+\normalsize
+
+The full API description is served by the running server at \code{/openapi.yaml}.
+
+\end{document}

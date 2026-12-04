@@ -466,6 +466,61 @@ func naiveBayesFit(obs []*store.Observation, feats featureFn) scorer {
 	return trainWith(obs, feats)
 }
 
+// FeatureSchema names the structural extractor an artifact was fitted with.
+// Bump it whenever Features() changes; weights are meaningless across schemas.
+const FeatureSchema = "structural-v1"
+
+// Snapshot is the serialisable form of the production Naive Bayes model. It
+// contains counts, not observations: enough to reconstruct scoring offline,
+// without host evidence or analyst notes. It is still a per-deployment artifact
+// and its feature counts reveal which rules and shapes were labelled.
+type Snapshot struct {
+	Format        string                    `json:"format"`
+	Version       int                       `json:"version"`
+	FeatureSchema string                    `json:"feature_schema"`
+	Model         string                    `json:"model"`
+	Prior         string                    `json:"prior"`
+	Scoring       string                    `json:"scoring"`
+	Alpha         float64                   `json:"alpha"`
+	Trained       bool                      `json:"trained"`
+	ClassDocs     map[string]int            `json:"class_docs"`
+	ClassFeatures map[string]int            `json:"class_features"`
+	FeatureCounts map[string]map[string]int `json:"feature_counts"`
+	Vocab         int                       `json:"vocab"`
+}
+
+// Snapshot exports the fitted counts. Unseen tokens carry no evidence and are
+// ignored at scoring time, exactly as Model.Score does it.
+func (m *Model) Snapshot() Snapshot {
+	s := Snapshot{
+		Format:        "bladedr-risk-model",
+		Version:       1,
+		FeatureSchema: FeatureSchema,
+		Model:         "multinomial_naive_bayes",
+		Prior:         "flat",
+		Scoring:       "sum(log P(f|true_positive) - log P(f|false_positive)) over known features; sigmoid to a probability",
+		Alpha:         m.alpha,
+		Trained:       m.Trained(),
+		ClassDocs:     map[string]int{},
+		ClassFeatures: map[string]int{},
+		FeatureCounts: map[string]map[string]int{},
+		Vocab:         len(m.vocab),
+	}
+	for _, class := range []struct {
+		label Label
+		name  string
+	}{{Negative, store.ObsFalsePositive}, {Positive, "true_positive"}} {
+		s.ClassDocs[class.name] = m.classDoc[class.label]
+		s.ClassFeatures[class.name] = m.classFeat[class.label]
+		counts := map[string]int{}
+		for feature, n := range m.featCount[class.label] {
+			counts[feature] = n
+		}
+		s.FeatureCounts[class.name] = counts
+	}
+	return s
+}
+
 // Model is a trained multinomial Naive Bayes classifier with Laplace smoothing.
 type Model struct {
 	alpha     float64
@@ -816,7 +871,7 @@ func blindReason(st Stats, runs int) string {
 func Evaluate(obs []*store.Observation) Stats { return evaluate(obs, Features, naiveBayesFit) }
 
 // EvaluateLogistic runs the identical protocol with a class-weighted L2 logistic
-// regression instead of Naive Bayes. Compare reports both.
+// regression instead of Naive Bayes.
 func EvaluateLogistic(obs []*store.Observation) Stats {
 	return evaluate(obs, Features, logisticFit)
 }
@@ -834,12 +889,6 @@ func EvaluateLogistic(obs []*store.Observation) Stats {
 // carrying. Comparable only because both sides use the same folds, seeds and metrics.
 func EvaluateWithout(obs []*store.Observation, prefixes ...string) Stats {
 	return evaluate(obs, withoutFeatures(prefixes), naiveBayesFit)
-}
-
-// EvaluateLogisticWithout is EvaluateLogistic with feature tokens withheld, so the
-// two model families can be ablated on the same reduced vector.
-func EvaluateLogisticWithout(obs []*store.Observation, prefixes ...string) Stats {
-	return evaluate(obs, withoutFeatures(prefixes), logisticFit)
 }
 
 // withoutFeatures returns an extractor that drops every token carrying one of the
@@ -861,23 +910,6 @@ func withoutFeatures(prefixes []string) featureFn {
 			}
 		}
 		return kept
-	}
-}
-
-// Comparison is both model families evaluated under the same grouped folds,
-// seeds and metrics. NaiveBayes is the production scorer; Logistic is the
-// challenger. The two are comparable only because Evaluate runs the identical
-// protocol for each.
-type Comparison struct {
-	NaiveBayes Stats `json:"naive_bayes"`
-	Logistic   Stats `json:"logistic"`
-}
-
-// Compare evaluates both model families on the same observations.
-func Compare(obs []*store.Observation) Comparison {
-	return Comparison{
-		NaiveBayes: Evaluate(obs),
-		Logistic:   EvaluateLogistic(obs),
 	}
 }
 

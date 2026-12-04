@@ -58,6 +58,10 @@ func processIdentity(base string) (ticks string, ppid, session int, err error) {
 	return f[19], ppid, session, nil
 }
 
+// afterExecutableHash lets a test change the process between hashing and the
+// stability check. Nil outside tests.
+var afterExecutableHash func()
+
 func collectExecutionEvidence(base, exe string) *ProcessExecutionEvidence {
 	e := &ProcessExecutionEvidence{CollectedAt: time.Now().UTC(), Errors: []string{}, Paths: []ProcessPathEvidence{}}
 	fail := func(message string) { e.Errors = append(e.Errors, message) }
@@ -117,22 +121,25 @@ func collectExecutionEvidence(base, exe string) *ProcessExecutionEvidence {
 			break
 		}
 	}
+	if afterExecutableHash != nil {
+		afterExecutableHash()
+	}
 	after, statErr := f.Stat()
+	// Open the magic link again and compare inodes: execve keeps the PID and start
+	// time, so a process that re-executed a replacement at the same path is only
+	// visible here. Opening follows the link to the running file even when it has
+	// been unlinked.
+	var current os.FileInfo
+	g, currentErr := os.Open(base + "/exe")
+	if currentErr == nil {
+		current, currentErr = g.Stat()
+		g.Close()
+	}
 	endTicks, endParent, _, identityErr := processIdentity(base)
 	link, linkErr := os.Readlink(base + "/exe")
-	// Compare the open descriptor's inode, not a fresh resolve of /proc/PID/exe:
-	// some kernels resolve that magic link back to /proc/PID/exe once the backing
-	// file is gone, which would look like a different file. A link that cannot be
-	// read at all is reported, but does not invalidate the inode hash: the caller
-	// already knows the expected path, and the descriptor is bound to the running
-	// inode.
-	if linkErr != nil {
-		fail("executable path unavailable")
-	}
-	pathStable := linkErr != nil || strings.TrimSuffix(link, " (deleted)") == exe
-	e.Stable = statErr == nil && identityErr == nil && pathStable &&
-		ticks == endTicks && parent == endParent &&
-		os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+	e.Stable = statErr == nil && currentErr == nil && identityErr == nil && linkErr == nil &&
+		ticks == endTicks && parent == endParent && strings.TrimSuffix(link, " (deleted)") == exe &&
+		os.SameFile(before, current) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 	if !e.Stable {
 		e.SHA256 = ""
 		fail("process or executable changed during collection")

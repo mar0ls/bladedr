@@ -15,7 +15,14 @@ import (
 // Go-side reimplementation would prove nothing about what actually runs on target.
 func runCacheScript(t *testing.T, dir string, env ...string) (bool, string) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", cacheDirScript(dir))
+	script := cacheDirScript(dir)
+	if runtime.GOOS == "darwin" {
+		// macOS ls marks extended attributes with '@', which a Linux target never
+		// prints. Drop it here so the guard under test stays as strict as shipped.
+		script = `ls() { command ls "$@" | sed 's/^\([^ ]\{10\}\)@/\1/'; }
+` + script
+	}
+	cmd := exec.Command("/bin/sh", "-c", script)
 	cmd.Env = append(os.Environ(), env...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

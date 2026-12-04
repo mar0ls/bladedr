@@ -29,14 +29,15 @@ in the audit log. Do not run a generic status-to-verdict backfill.
 
 ## Blind verdicts
 
-Every figure in the cross-validation report before this section is measured on
-labels an analyst may have chosen while looking at the model's ranking. That is
-agreement with past triage, not ground truth. The Findings page does not display
-the ML priority, and its verdict actions therefore send `blind: true`. The Risk
-queue page displays the ranking, but hides it for a stable 1-in-5 sample in a
-separate table; those rows send `blind: true` and the ranked rows send
-`blind: false`. An API client that did display the ranking must likewise leave
-`blind` false. A later action that
+The pooled cross-validation figures in `/risk/stats` are measured on labels an
+analyst may have chosen while looking at the model's ranking. That is agreement
+with past triage, not ground truth. The Risk queue page displays the ranking but
+hides it for a stable 1-in-5 sample of findings. Only verdicts on that sample are
+recorded with `blind: true`, whether they are entered in the queue or on the
+Findings page; verdicts on all other findings send `blind: false`, because the
+queue shows their priority. The console cannot know what an analyst saw through
+the API (`/api/v1/risk/observations` returns every priority). An API client that
+displayed the priority must leave `blind` false. A later action that
 writes a new verdict replaces the flag; a status-only action (reopen, take
 ownership, resolve) preserves the provenance of the verdict it did not change.
 Verdicts written before this field existed default to false, because their
@@ -48,8 +49,8 @@ out-of-fold `blind_cv_roc_auc`, `blind_cv_balanced_accuracy`,
 Metrics are withheld below five blind verdicts per class — an AUC over one
 positive and one negative is 0 or 1 and says nothing — while the counts stay
 visible. `blind_reason` says why a figure is unavailable when the sample lacks a
-class, independent groups, or size. Treat these as the agreement numbers to read: they remove the
-selection effect from the labelled rows. They do not remove feedback in the rest
+class, independent groups, or size. Treat these as the agreement numbers to read: they reduce the
+selection effect in the labelled rows. They do not remove feedback in the rest
 of the training set — non-blind labels still train the model — so they are an
 improvement over the pooled figures, not an independent acceptance test.
 

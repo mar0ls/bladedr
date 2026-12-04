@@ -17,6 +17,8 @@ Tetragon for runtime telemetry.
   <img src="assets/demo1_opt.gif" alt="bladedr web console" width="820">
 </p>
 
+**[User manual (PDF)](docs/user-manual.pdf)** — installation, daily use and operations.
+
 See [DESIGN.md](DESIGN.md) for architecture and trust-boundary details.
 
 <p align="center">
@@ -35,7 +37,7 @@ See [DESIGN.md](DESIGN.md) for architecture and trust-boundary details.
   policies, maps hits to observations, posts them to the server. Deployed over SSH,
   runs as a systemd unit.
 - **bladectl** — script-friendly API client: `login`, `hosts`, `scans`, `findings`,
-  `responses`. Reads `BLADEDR_SERVER_URL` and `BLADEDR_TOKEN`; `login` also takes the password from
+  `responses`, `risk`. Reads `BLADEDR_SERVER_URL` and `BLADEDR_TOKEN`; `login` also takes the password from
   `BLADEDR_PASSWORD` so it need not appear on a command line.
 
 Scanning runs over SSH: sealed credential store, `SSHTransport` in
@@ -159,9 +161,9 @@ install (Docker Compose or binaries + systemd), first steps, TLS, backups and up
 [docs/deployment.md](docs/deployment.md).**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.7 -keygen     # mint BLADEDR_NODE_KEY once, back it up
+docker run --rm mar0ls/bladedr:0.9.8 -keygen     # mint BLADEDR_NODE_KEY once, back it up
 docker run -p 127.0.0.1:8080:8080 \
-  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.7
+  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.8
 ```
 
 That is the whole agentless product: the image carries the probe for linux/amd64 and
@@ -280,19 +282,20 @@ class and passing fleet-only validation, in addition to the model's other gates.
 See [validation](docs/ml-validation.md) for grouping and limitations.
 File-loaded examples never count as fleet labels.
 
-The console records its verdicts as **blind** — the Findings page does not show
-the ML priority. The **Risk queue** page (`/ui/risk`) is the ranked view: it
-orders open findings by priority, but hides it for a stable 1-in-5 sample in a
-separate table. Verdicts from those rows are recorded blind; the rest are
-recorded ranked. `/risk/stats` reports out-of-fold agreement on the `blind_*`
-figures separately. A client that displayed the ranking must omit the `blind`
-flag; its verdicts still train the model but do not count toward the agreement
-sample.
+The **Risk queue** page (`/ui/risk`) is the ranked view. It scores every open
+finding that matches the filter and shows the 200 with the highest priority. A
+stable 1-in-5 sample goes to a separate table (up to 50 rows) with the priority
+hidden. Only verdicts on that sample are recorded as **blind**, from either the
+queue or the Findings page. `/risk/stats` reports out-of-fold agreement on them
+in the `blind_*` figures. An API client that displayed a priority must omit the
+`blind` flag; its verdicts still train the model but do not count toward the
+agreement sample.
 
 For offline experiments — a different scorer, or a pretrained tabular model —
 export the labelled corpus and benchmark it without touching the server's
-scoring path. The export is admin-only and omits raw evidence; `--redact` hashes
-the identifiers while keeping grouping and rule features consistent:
+scoring path. The export is admin-only and omits raw evidence; `--redact` replaces
+the identifiers with per-export HMACs that keep grouping and rule features
+consistent within the file:
 
 ```sh
 bladectl risk export --out risk-export.jsonl
@@ -304,6 +307,11 @@ python3 scripts/risk_benchmark.py risk-export.jsonl \
 
 See [offline benchmark](docs/risk-benchmark.md) for the format, the grouped
 split, the rule identity ablation and what such a result can and cannot prove.
+
+`bladectl risk model export --out risk-model.json` archives the fitted Naive
+Bayes counts with the feature schema and training-set provenance. It is a
+per-deployment artifact, admin-only, and not a model to publish as a public
+default; see [model artifact](docs/risk-model.md).
 
 `/risk/stats` also returns `rules`: per-rule labelled counts, the positive share,
 the static score and the fleet-only figures. That is the deterministic baseline the
