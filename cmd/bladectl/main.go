@@ -336,8 +336,8 @@ func riskExportCmd(c *client, args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("risk export", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	outPath := fs.String("out", "-", `write JSONL to FILE ("-" for stdout)`)
-	redact := fs.Bool("redact", false, "hash host, scan, rule and group identifiers consistently")
-	if err := fs.Parse(args); err != nil {
+	redact := fs.Bool("redact", false, "replace identifiers with per-export HMACs and drop rule metadata")
+	if err := parseAll(fs, args); err != nil {
 		return err
 	}
 	path := "/api/v1/risk/export"
@@ -348,13 +348,28 @@ func riskExportCmd(c *client, args []string, out, errOut io.Writer) error {
 }
 
 func riskModelCmd(c *client, args []string, out, errOut io.Writer) error {
-	fs := flag.NewFlagSet("risk model", flag.ContinueOnError)
+	if len(args) == 0 || args[0] != "export" {
+		return errors.New("usage: bladectl risk model export [--out FILE]")
+	}
+	fs := flag.NewFlagSet("risk model export", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	outPath := fs.String("out", "-", `write JSON to FILE ("-" for stdout)`)
-	if err := fs.Parse(args); err != nil {
+	if err := parseAll(fs, args[1:]); err != nil {
 		return err
 	}
 	return downloadTo(c, "/api/v1/risk/model", *outPath, out, errOut)
+}
+
+// parseAll rejects leftover arguments. The flag package stops at the first one, so
+// anything after it, --out and --redact included, would be silently ignored.
+func parseAll(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%s: unexpected argument %q", fs.Name(), fs.Arg(0))
+	}
+	return nil
 }
 
 func downloadTo(c *client, path, outPath string, out, errOut io.Writer) error {
@@ -363,6 +378,16 @@ func downloadTo(c *client, path, outPath string, out, errOut io.Writer) error {
 	}
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
+		return err
+	}
+	// The open mode applies only to a new file; an existing one keeps its own. Not
+	// for devices and pipes, whose mode is not ours to change.
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
+		f.Close()
 		return err
 	}
 	if err := c.download(path, f); err != nil {
