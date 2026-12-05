@@ -47,7 +47,7 @@ services:
 
   # Generates a self-signed certificate once and keeps it in ./tls.
   tls-init:
-    image: alpine:3.22
+    image: alpine:3.24
     restart: "no"
     environment:
       TLS_DNS: ${TLS_DNS:-localhost}
