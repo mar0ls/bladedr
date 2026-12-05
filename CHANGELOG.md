@@ -5,7 +5,54 @@ versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-05
+
+Fixes response actions and the sensor on accounts that reach root through passwordless
+sudo, finds each host's architecture by itself, makes sensor findings name what was
+touched, and refuses cross-origin browser requests. No migration. Replace the image, or
+the server and both probes.
+
+**Check after upgrading:** redeploy the sensor (disable and enable it) to get the new
+findings; behind a reverse proxy that rewrites the `Host` header, set
+`BLADEDR_TRUSTED_ORIGINS` or the console's sign-in and changes are refused with 403.
+
+### Security
+
+- State-changing requests that a browser sends from another origin are refused. If a
+  reverse proxy rewrites the `Host` header, keep the original or set the new
+  `BLADEDR_TRUSTED_ORIGINS`.
+- The server image upgrades its Alpine packages at build time.
+
+### Changed
+
+- Sensor findings record the policy's captured arguments and a `target`, and are
+  deduplicated by policy, binary and target. Redeploy the sensor to get this; findings
+  already recorded under the old key stay as they are and stop receiving hits. One
+  program opens at most 100 such findings per policy, and the sensor tracks at most
+  1000 programs, so a loop over random names cannot fill the findings table.
+- A host's architecture no longer needs to be given. The scanner and the sensor deploy
+  ask the host (`uname -m`) and use the matching binary; the console, `bladectl` and
+  `scripts/add-host.sh` stop defaulting to amd64.
+- CI runs `golangci-lint`.
+
+### Fixed
+
+- Response actions and sensor enable/disable now use passwordless sudo, as scans
+  already did. With a key credential for a non-root account they ran unprivileged and
+  failed, and disabling the sensor could report success while Tetragon kept running.
+- An arm64 host added without an architecture was recorded as amd64 and every scan
+  failed until someone corrected it.
+- The systemd configuration in the deployment guide set `BLADEDR_DATABASE_URL` with a
+  trailing comment, which systemd keeps as part of the value. `-keygen` now prints its
+  comments on their own lines, and the server ignores anything after the node key.
+- `yama-ptrace-scope-disabled` no longer fires on an untouched Debian host.
+- The attack lab reports a technique it could not clean up, and a dataset write that
+  failed on close.
+
 ## [0.9.9] - 2026-12-05
+
+Security advisory for the credential issue fixed here:
+[GHSA-6799-3c9c-9343](https://github.com/mar0ls/bladedr/security/advisories/GHSA-6799-3c9c-9343).
 
 Closes a path from the operator role to stored SSH secrets, makes `isolate_host`
 contain containers, updates dependencies with published advisories and fixes problems

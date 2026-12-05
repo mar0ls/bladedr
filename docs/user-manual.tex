@@ -17,7 +17,7 @@
 \usepackage{titlesec}
 \usepackage[hidelinks,bookmarksnumbered]{hyperref}
 
-\newcommand{\bversion}{0.9.9}
+\newcommand{\bversion}{0.9.10}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 
@@ -135,9 +135,9 @@ server, and your own Tetragon policies.
 \begin{lstlisting}[language=bash]
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.10/docs/compose.example.yml
 
-docker run --rm mar0ls/bladedr:0.9.9 -keygen   # prints BLADEDR_NODE_KEY
+docker run --rm mar0ls/bladedr:0.9.10 -keygen   # prints BLADEDR_NODE_KEY
 
 cat > .env <<EOF
 BLADEDR_NODE_KEY=<the private key printed above>
@@ -240,7 +240,7 @@ curl -fsS -H "$AUTH" -H 'content-type: application/json' \
        "secret":"<PEM private key>"}'
 
 bladectl hosts add --hostname web-01 --ip 10.0.0.5 \
-  --credential <credential-id> --arch amd64
+  --credential <credential-id>
 \end{lstlisting}
 
 Attaching a stored credential through the API requires an administrator. To rotate
@@ -536,11 +536,13 @@ Each host gets its own ingest token; the server stores only a digest of it.
 Tetragon refuses the whole set if one policy fails to load, for example because
 the kernel does not export a referenced symbol.
 
-Sensor findings are deduplicated by policy and by the binary of the process that
-triggered it; the evidence shows that process (binary, arguments, parent) for the
-latest hit, not the policy's own arguments. A policy on execution from \code{/tmp},
-for example, names the caller, such as a shell. Events collected while the server is
-unreachable are delivered when it returns.
+A sensor finding records the process that triggered the policy (binary,
+arguments, parent), the arguments the policy captured and, when one of them is a
+file or a remote address, that as its \emph{target}. A policy on execution from
+\code{/tmp} therefore names both the caller, such as a shell, and the program
+run. Findings are deduplicated by policy, calling binary and target; after 100
+distinct targets for one policy and binary, further ones share one finding. Events
+collected while the server is unreachable are delivered when it returns.
 
 % ---------------------------------------------------------------------------
 \chapter{Exporting findings}
@@ -611,6 +613,9 @@ The server can log in to every monitored host. Keep its environment file at mode
 \code{/healthz}, \code{/readyz} and \code{/metrics}, which need no
 authentication, off untrusted networks. Behind a reverse proxy set
 \code{BLADEDR_SECURE_COOKIES=1} and \code{BLADEDR_TRUSTED_PROXY_CIDRS}.
+The server refuses changes that a browser sends from another origin, so the
+proxy must pass the original \code{Host} header on. If it cannot, set
+\code{BLADEDR_TRUSTED_ORIGINS} to the public address of the console.
 
 % ---------------------------------------------------------------------------
 \chapter{Operations}
@@ -703,6 +708,7 @@ Variable & Default & Meaning \\
 \code{BLADEDR_TLS_CERT}, \code{_KEY} & unset & Serve HTTPS. \\
 \code{BLADEDR_SECURE_COOKIES} & false & Force secure cookies. \\
 \code{BLADEDR_TRUSTED_PROXY_CIDRS} & unset & Proxies allowed to pass the client address. \\
+\code{BLADEDR_TRUSTED_ORIGINS} & unset & Extra browser origins allowed to send changes. \\
 \code{BLADEDR_SERVER_URL} & unset & Address hosts use to reach the server. \\
 \code{BLADEDR_PROBE_LINUX_AMD64}, \code{_ARM64} & unset & Probe binaries for SSH scans. \\
 \code{BLADEDR_SENSOR_LINUX_AMD64}, \code{_ARM64} & unset & Sensor binaries. \\

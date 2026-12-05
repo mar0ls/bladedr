@@ -4,7 +4,7 @@
 # Copy this file into an empty directory, put a .env file next to it (docs/.env.example
 # is a template) and bring it up:
 #
-#   docker run --rm mar0ls/bladedr:0.9.9 -keygen   # prints BLADEDR_NODE_KEY=…
+#   docker run --rm mar0ls/bladedr:0.9.10 -keygen   # prints BLADEDR_NODE_KEY=…
 #   cat > .env <<EOF
 #   BLADEDR_NODE_KEY=<the key it printed>
 #   POSTGRES_PASSWORD=$(openssl rand -hex 24)
@@ -41,7 +41,7 @@ services:
   server:
     # Pin the version. `latest` moves under you on the next release, and this is the
     # component holding SSH access to your fleet.
-    image: mar0ls/bladedr:0.9.9
+    image: mar0ls/bladedr:0.9.10
     restart: unless-stopped
     depends_on:
       db:
@@ -65,6 +65,7 @@ services:
       # Behind a reverse proxy:
       # BLADEDR_SECURE_COOKIES: "1"
       # BLADEDR_TRUSTED_PROXY_CIDRS: 172.16.0.0/12
+      # BLADEDR_TRUSTED_ORIGINS: https://bladedr.example   # only if the proxy rewrites Host
       # TLS terminated here (and mount ./tls below; files must be readable by uid 10001):
       # BLADEDR_TLS_CERT: /etc/bladedr/tls/tls.crt
       # BLADEDR_TLS_KEY: /etc/bladedr/tls/tls.key
