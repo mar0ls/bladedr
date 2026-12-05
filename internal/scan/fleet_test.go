@@ -14,11 +14,14 @@ import (
 	"bladedr/internal/store"
 )
 
-// fleetProbe reports the host it ran on (from the server's environment) and one
-// finding, as a real probe would.
-var fleetProbe = []byte(`#!/bin/sh
-printf '{"schema":"test","probe_version":"fleet","host":{"hostname":"%s","os":"TestOS","kernel":"6.12","arch":"amd64"},"findings":[{"rule_id":"fleet-rule","dedup_key":"%s","evidence":{"host":"%s"}}]}' "$FLEET_HOST" "$FLEET_HOST" "$FLEET_HOST"
+// fleetProbe reports the host it stands for and one finding, as a real probe would.
+// The name is written into the script rather than read from the environment: on a
+// runner with passwordless sudo the probe runs under sudo, which resets it.
+func fleetProbe(host string) []byte {
+	return []byte(`#!/bin/sh
+printf '{"schema":"test","probe_version":"fleet","host":{"hostname":"` + host + `","os":"TestOS","kernel":"6.12","arch":"amd64"},"findings":[{"rule_id":"fleet-rule","dedup_key":"` + host + `","evidence":{"host":"` + host + `"}}]}'
 `)
+}
 
 // The whole agentless path on a fleet: a schedule over every host enqueues one job
 // each, a pool of workers drains the queue concurrently over SSH into real shells
@@ -36,7 +39,7 @@ func TestScheduledFleetScanOverSSH(t *testing.T) {
 		name := fmt.Sprintf("fleet-%02d", i)
 		addr := "127.0.0.1:1" // nothing listens on port 1
 		if i < reachable {
-			addr = newShellServer(t, "FLEET_HOST="+name).addr
+			addr = newShellServer(t).addr
 		}
 		h := &store.Host{Hostname: name, PrimaryIP: "127.0.0.1", SSHPort: 22, Mode: store.ModeScanOnly, Status: store.StatusPending}
 		if err := st.CreateHost(ctx, h); err != nil {
@@ -51,7 +54,7 @@ func TestScheduledFleetScanOverSSH(t *testing.T) {
 			return []rules.Rule{{ID: "fleet-rule", Title: "fleet finding", Category: "process", Severity: "high", Score: 70, When: "true"}}, nil
 		},
 		NewTransport: func(h *store.Host) (Transport, error) {
-			tr := NewSSHTransport(h.Hostname, addrs[h.ID], "scanner", []ssh.AuthMethod{ssh.Password("x")}, fleetProbe)
+			tr := NewSSHTransport(h.Hostname, addrs[h.ID], "scanner", []ssh.AuthMethod{ssh.Password("x")}, fleetProbe(h.Hostname))
 			tr.Timeout = 5 * time.Second
 			return tr, nil
 		},
