@@ -381,7 +381,7 @@ command from validated parameters.
 |---|---|---|
 | `kill_process` | `SIGTERM` after confirming `/proc/<pid>/exe` still resolves to `expected_exe` | `pid`, `expected_exe` (absolute) |
 | `disable_systemd_unit` | `systemctl disable --now <unit>` | `unit` (matching `[A-Za-z0-9_.@-]{1,200}`) |
-| `isolate_host` | nftables table `inet bladedr_response` with a default-drop policy, keeping SSH and the control plane reachable | `control_plane_ip` (literal), `control_plane_port` — either may be omitted and is taken from `BLADEDR_SERVER_URL` |
+| `isolate_host` | nftables table `inet bladedr_response` with a default-drop policy on input, output and forward, keeping SSH, the control plane, DHCP and IPv6 neighbour discovery; containers and routed traffic lose the network | `control_plane_ip` (literal), `control_plane_port` — either may be omitted and is taken from `BLADEDR_SERVER_URL` |
 | `restore_network` | drops only the `bladedr_response` table | – |
 
 Actions are created `pending`, and `dry_run` unless `dry_run:false` is passed. Nothing

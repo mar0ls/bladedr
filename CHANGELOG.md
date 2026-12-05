@@ -10,11 +10,17 @@ versions follow [SemVer](https://semver.org).
 - An operator could add a host at any address with a stored credential's id, and the
   next scan sent that secret there. Attaching a stored credential through the API now
   requires an administrator.
+- `isolate_host` filtered only input and output, so containers on an isolated host
+  kept their network, including connections already open. Forwarded traffic is now
+  dropped. Check hosts isolated by an earlier version that run containers.
 - Responses carry `X-Content-Type-Options`, `X-Frame-Options`,
   `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy`.
 
 ### Fixed
 
+- `isolate_host` blocked DHCP renewal, so a leased host would eventually lose its
+  address. DHCP and IPv6 neighbour discovery are now allowed.
+- Response action errors no longer include the `sudo` password prompt.
 - `PATCH /api/v1/hosts/{id}` answered 200 and changed nothing for `credential_id`
   and `ssh_port`. Both are now applied, and unknown fields are rejected with 400.
 

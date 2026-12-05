@@ -138,6 +138,11 @@ func (r *Runner) responseCommand(host *store.Host, action *store.ResponseAction)
 		// lands before any accept rule and kills the SSH session carrying the commands —
 		// the rest never runs and the host is left filtering everything. Loading the whole
 		// ruleset at once makes the policy and its exceptions take effect together.
+		//
+		// Containers and routed traffic only cross the forward hook, which gets no
+		// exceptions. DHCP and neighbour discovery stay open so the host keeps the address
+		// it is reached on.
+		//
 		// Stateless port rules in both directions, not just conntrack. A connection that
 		// existed before this table did is not in the conntrack table — verified on a
 		// Rocky host, zero entries for the live SSH session — so "ct state established"
@@ -151,6 +156,12 @@ func (r *Runner) responseCommand(host *store.Host, action *store.ResponseAction)
     ct state established,related accept
     tcp dport %[1]d accept
     %[2]s saddr %[3]s tcp sport %[4]d accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+  }
+  chain forward {
+    type filter hook forward priority -200; policy drop;
   }
   chain output {
     type filter hook output priority -200; policy drop;
@@ -158,6 +169,9 @@ func (r *Runner) responseCommand(host *store.Host, action *store.ResponseAction)
     ct state established,related accept
     tcp sport %[1]d accept
     %[2]s daddr %[3]s tcp dport %[4]d accept
+    udp sport 68 udp dport 67 accept
+    udp sport 546 udp dport 547 accept
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
   }
 }`, sshPort, family, ip, port)
 		commands := []string{

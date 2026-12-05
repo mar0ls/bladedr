@@ -29,12 +29,12 @@ func TestIsolateLoadsItsRulesetInOneTransaction(t *testing.T) {
 	wrapped, stdin := wrapSudo("pw", cmd)
 	c := exec.Command("/bin/sh", "-c", wrapped)
 	c.Stdin = stdin
-	sudo := "#!/bin/sh\n[ \"$1\" = \"-S\" ] && shift\ncat >/dev/null\nexec \"$@\"\n"
+	sudo := "#!/bin/sh\n[ \"$1\" = \"-S\" ] && shift\n[ \"$1\" = \"-p\" ] && shift 2\ncat >/dev/null\nexec \"$@\"\n"
 	os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o755)
 	c.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 	out, err := c.CombinedOutput()
 	if err != nil {
-		t.Fatalf("komenda padla: %v\n%s", err, out)
+		t.Fatalf("isolate command failed: %v\n%s", err, out)
 	}
 	rs, _ := os.ReadFile(filepath.Join(dir, "ruleset"))
 	// Both directions, statelessly. Conntrack does not know about a session that predates
@@ -47,7 +47,7 @@ func TestIsolateLoadsItsRulesetInOneTransaction(t *testing.T) {
 		"saddr 192.168.50.10 tcp sport 8080 accept",
 	} {
 		if !strings.Contains(string(rs), need) {
-			t.Errorf("brak w rulesecie: %q", need)
+			t.Errorf("ruleset is missing %q", need)
 		}
 	}
 	// One -f call, not a rule at a time. Statement-by-statement is what cut the SSH
@@ -59,5 +59,33 @@ func TestIsolateLoadsItsRulesetInOneTransaction(t *testing.T) {
 	}
 	if strings.Contains(string(log), "CALL add chain") || strings.Contains(string(log), "CALL add rule") {
 		t.Errorf("rules added one by one; the host loses its transport before they finish:\n%s", log)
+	}
+}
+
+// Containers and anything else routed through the host never touch input or output, so
+// without a forward chain an "isolated" Docker host kept its containers online. DHCP and
+// neighbour discovery stay open, or the host loses its address and with it the operator.
+func TestIsolationCoversForwardedTrafficAndKeepsAddressing(t *testing.T) {
+	r := &Runner{ServerURL: "http://192.168.50.10:8080"}
+	cmd, err := r.responseCommand(&store.Host{SSHPort: 22},
+		&store.ResponseAction{Playbook: PlaybookIsolateHost, Params: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, need := range []string{
+		"hook forward priority -200; policy drop;",
+		"udp sport 68 udp dport 67 accept",
+		"udp sport 67 udp dport 68 accept",
+		"udp sport 546 udp dport 547 accept",
+		"udp sport 547 udp dport 546 accept",
+		"nd-neighbor-solicit",
+	} {
+		if !strings.Contains(cmd, need) {
+			t.Errorf("ruleset is missing %q", need)
+		}
+	}
+	forward := cmd[strings.Index(cmd, "hook forward"):]
+	if end := strings.Index(forward, "}"); end < 0 || strings.Contains(forward[:end], "accept") {
+		t.Error("the forward chain must not accept anything")
 	}
 }

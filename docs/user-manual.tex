@@ -487,7 +487,7 @@ Playbook & Effect & Parameters \\
 \endhead
 \code{kill_process} & Sends SIGTERM after checking the process still runs the expected executable. & \code{pid}, \code{expected_exe} \\
 \code{disable_systemd_unit} & Disables and stops a unit. & \code{unit} \\
-\code{isolate_host} & Default-drop nftables table that keeps SSH and the control plane reachable. & \code{control_plane_ip}, \code{control_plane_port} \\
+\code{isolate_host} & Default-drop nftables table that keeps SSH, the control plane, DHCP and IPv6 neighbour discovery. Containers and routed traffic lose the network. & \code{control_plane_ip}, \code{control_plane_port} \\
 \code{restore_network} & Removes that table. & none \\
 \bottomrule
 \end{longtable}
