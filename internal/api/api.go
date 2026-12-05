@@ -29,6 +29,8 @@ import (
 	"bladedr/internal/secrets"
 	"bladedr/internal/sensor"
 	"bladedr/internal/store"
+
+	"github.com/google/uuid"
 )
 
 //go:embed openapi.yaml
@@ -156,7 +158,20 @@ func (a *API) Routes() http.Handler {
 	// Every route except the public ones (login, healthz, login page) requires an
 	// authenticated session; mutations and admin areas are gated by role (RBAC). The
 	// outer observe wrapper records metrics + access logs for all requests.
-	return a.observe(a.authMiddleware(mux))
+	return a.observe(securityHeaders(a.authMiddleware(mux)))
+}
+
+// securityHeaders keeps the console out of frames and stops browsers guessing content
+// types. The CSP only restricts framing: the templates still use inline scripts.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (a *API) serveOpenAPI(w http.ResponseWriter, _ *http.Request) {
@@ -226,12 +241,42 @@ func (a *API) patchHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Hostname *string           `json:"hostname"`
-		Mode     *string           `json:"mode"`
-		Tags     map[string]string `json:"tags"`
+		Hostname     *string           `json:"hostname"`
+		Mode         *string           `json:"mode"`
+		Tags         map[string]string `json:"tags"`
+		SSHPort      *int              `json:"ssh_port"`
+		CredentialID *string           `json:"credential_id"`
 	}
-	if !decode(w, r, &in) {
+	// A field that cannot be changed must fail loudly: answering 200 to a credential
+	// rotation that did nothing leaves the old secret in use.
+	if !decodeStrict(w, r, &in) {
 		return
+	}
+	if in.SSHPort != nil {
+		if *in.SSHPort < 1 || *in.SSHPort > 65535 {
+			writeError(w, http.StatusBadRequest, "invalid ssh_port")
+			return
+		}
+		// Moving the port moves where an attached secret is sent.
+		if *in.SSHPort != h.SSHPort && h.CredentialID != "" && !isAdmin(r) {
+			writeError(w, http.StatusForbidden, "only an administrator may change the port of a host with a stored credential")
+			return
+		}
+		h.SSHPort = *in.SSHPort
+	}
+	if in.CredentialID != nil {
+		if !mayBindCredential(w, r) {
+			return
+		}
+		if _, err := uuid.Parse(*in.CredentialID); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid credential_id")
+			return
+		}
+		if _, err := a.Store.GetCredential(r.Context(), *in.CredentialID); err != nil {
+			writeErr(w, err)
+			return
+		}
+		h.CredentialID = *in.CredentialID
 	}
 	if in.Hostname != nil {
 		h.Hostname = *in.Hostname
@@ -271,6 +316,9 @@ func (a *API) createHost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "hostname or primary_ip required")
 		return
 	}
+	if in.CredentialID != "" && !mayBindCredential(w, r) {
+		return
+	}
 	if in.SSHPort == 0 {
 		in.SSHPort = 22
 	}
@@ -303,6 +351,22 @@ func (a *API) deleteHost(w http.ResponseWriter, r *http.Request) {
 	// training rows for the risk model.
 	a.invalidateRiskCache()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// mayBindCredential limits attaching a stored credential to a host to administrators.
+// A scan sends the secret to whatever answers at the host's address, so choosing both
+// is equivalent to reading it.
+func mayBindCredential(w http.ResponseWriter, r *http.Request) bool {
+	if isAdmin(r) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "only an administrator may attach a stored credential to a host")
+	return false
+}
+
+func isAdmin(r *http.Request) bool {
+	u := currentUser(r)
+	return u != nil && u.Role == store.RoleAdmin
 }
 
 // --- scans ---
@@ -1357,6 +1421,8 @@ func (a *API) runSchedule(w http.ResponseWriter, r *http.Request) {
 // exportECS streams matching observations as ECS NDJSON (one JSON doc per line),
 // the format Elasticsearch/Filebeat/Logstash and most SIEMs ingest directly.
 // Filters mirror the observations API (host, severity, status, source, rule, q).
+const exportPageSize = 1000
+
 func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.ObservationFilter{
@@ -1367,10 +1433,19 @@ func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 		RuleID:   q.Get("rule"),
 		Query:    q.Get("q"),
 	}
+	remaining := 0 // 0 = everything
 	if l := q.Get("limit"); l != "" {
-		f.Limit, _ = strconv.Atoi(l)
+		remaining, _ = strconv.Atoi(l)
 	}
-	obs, err := a.Store.ListObservations(r.Context(), f)
+	// Read in pages: loading a large fleet's findings at once costs gigabytes.
+	page := func() ([]*store.Observation, error) {
+		f.Limit = exportPageSize
+		if remaining > 0 && remaining < f.Limit {
+			f.Limit = remaining
+		}
+		return a.Store.ListObservations(r.Context(), f)
+	}
+	obs, err := page()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1382,9 +1457,27 @@ func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	enc := json.NewEncoder(w)
-	for _, o := range obs {
-		if err := enc.Encode(export.ToECS(o, byID[o.HostID])); err != nil {
-			return // client gone
+	for {
+		for _, o := range obs {
+			if err := enc.Encode(export.ToECS(o, byID[o.HostID])); err != nil {
+				return // client gone
+			}
+		}
+		if remaining > 0 {
+			if remaining -= len(obs); remaining <= 0 {
+				return
+			}
+		}
+		if len(obs) < f.Limit {
+			return
+		}
+		last := obs[len(obs)-1]
+		f.BeforeTime, f.BeforeID = last.LastSeen, last.ID
+		if obs, err = page(); err != nil {
+			// The status is already sent; breaking the connection is the only way to
+			// stop a partial file from looking complete.
+			slog.Error("ecs export interrupted", "error", err)
+			panic(http.ErrAbortHandler)
 		}
 	}
 }
@@ -1878,9 +1971,20 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decodeLimited(w, r, v, maxJSONBodyBytes)
 }
 
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeWith(w, r, v, maxJSONBodyBytes, true)
+}
+
 func decodeLimited(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	return decodeWith(w, r, v, limit, false)
+}
+
+func decodeWith(w http.ResponseWriter, r *http.Request, v any, limit int64, strict bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(v); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

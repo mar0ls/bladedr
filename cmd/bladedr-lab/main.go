@@ -244,12 +244,12 @@ func run(c cfg) error {
 		return fmt.Errorf("%d scene plant(s) failed — the scene finding counts they produced are not comparable", sceneFailures)
 	}
 	if len(sceneRows) > 0 {
-		if err := writeDataset(filepath.Join(c.root, c.scenesOut), sceneRows, false); err != nil {
+		if err := writeDataset(outputPath(c.root, c.scenesOut), sceneRows, false); err != nil {
 			return err
 		}
 	}
 
-	if err := writeDataset(filepath.Join(c.root, c.out), dataset, c.appendDS); err != nil {
+	if err := writeDataset(outputPath(c.root, c.out), dataset, c.appendDS); err != nil {
 		return err
 	}
 	hit, total := report(techs, c.variants, cov, dataset, sceneRows, c.out)
@@ -640,6 +640,14 @@ func (s *sshRunner) teardown() {
 		s.sh("rm -rf " + s.labDir)
 	}
 	s.client.Close()
+}
+
+// outputPath resolves a dataset path against the repo root unless it is absolute.
+func outputPath(root, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(root, p)
 }
 
 // dialSSH connects to user@host[:port] using BLADEDR_LAB_SSH_PASSWORD. Host-key

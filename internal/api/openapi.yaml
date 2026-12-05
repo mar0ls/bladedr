@@ -63,7 +63,7 @@ paths:
   /api/v1/hosts/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get: {operationId: getHost, responses: {'200': {description: Host, content: {application/json: {schema: {$ref: '#/components/schemas/Host'}}}}, '404': {$ref: '#/components/responses/Error'}}}
-    patch: {operationId: updateHost, requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Host updated}}}
+    patch: {operationId: updateHost, description: 'Body fields: hostname, mode, tags, ssh_port and credential_id. Only administrators may set credential_id, or change ssh_port on a host that has a credential. Unknown fields are rejected.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Host updated}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}}}
     delete: {operationId: deleteHost, responses: {'204': {description: Host deleted}}}
   /api/v1/hosts/{id}/scans:
     parameters: [{$ref: '#/components/parameters/Id'}]
@@ -105,7 +105,7 @@ paths:
       responses: {'200': {description: Batch accepted}, '413': {$ref: '#/components/responses/Error'}}
   /api/v1/credentials:
     get: {operationId: listCredentials, responses: {'200': {description: Credential metadata}}}
-    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key, password, ssh_agent), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
+    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key or password; ssh_agent is rejected), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
   /api/v1/credentials/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     delete: {operationId: deleteCredential, responses: {'204': {description: Credential deleted}}}

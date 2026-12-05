@@ -84,3 +84,14 @@ func TestCheckTargetScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputPathKeepsAbsolutePaths(t *testing.T) {
+	for in, want := range map[string]string{
+		"/var/tmp/d.jsonl":      "/var/tmp/d.jsonl",
+		"poligon/dataset.jsonl": "repo/poligon/dataset.jsonl",
+	} {
+		if got := outputPath("repo", in); got != want {
+			t.Errorf("outputPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

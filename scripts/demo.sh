@@ -31,7 +31,7 @@ BLADEDR_PROBE_EXTRA="--snapshot-file $ROOT/testdata/malicious-snapshot.json" \
 
 # wait until healthy
 for i in $(seq 1 20); do
-  if curl -sf "http://$ADDR/api/v1/healthz" >/dev/null 2>&1; then break; fi
+  if curl -sf "http://$ADDR/readyz" >/dev/null 2>&1; then break; fi
   sleep 0.3
 done
 
@@ -68,9 +68,14 @@ HID=$(curl -sf -X POST "http://$ADDR/api/v1/hosts" \
   -d '{"hostname":"web-01","primary_ip":"10.0.0.5","arch":"amd64"}' | jq -r .id)
 _dim "  host id: $HID"
 _dim "  running scan…"
-SCAN=$(curl -sf -X POST "http://$ADDR/api/v1/hosts/$HID/scans" \
-  -H "Authorization: Bearer $TOKEN")
-echo "$SCAN" | jq '{status,duration_ms}'
+JOB=$(curl -sf -X POST "http://$ADDR/api/v1/hosts/$HID/scans" \
+  -H "Authorization: Bearer $TOKEN" | jq -r .id)
+for i in $(seq 1 50); do
+  SCAN=$(curl -sf "http://$ADDR/api/v1/scan-jobs/$JOB" -H "Authorization: Bearer $TOKEN")
+  case $(echo "$SCAN" | jq -r .status) in succeeded|failed) break;; esac
+  sleep 0.2
+done
+echo "$SCAN" | jq '{status,error}'
 sleep 1.5
 
 # ── observations ─────────────────────────────────────────────────────────────
@@ -93,5 +98,5 @@ curl -sf "http://$ADDR/api/v1/risk/stats" \
 sleep 2
 
 hr
-_green "demo complete — see http://localhost:8080 for the full web console"
+_green "demo complete — run 'make run' for the web console at http://localhost:8080/ui"
 hr

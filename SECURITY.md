@@ -54,6 +54,14 @@ where a second code path could miss it, and the refusal is audited.
 and the server warns about it at startup. Anything that needs that opt-out to work
 isn't a finding; the default configuration is what's in scope.
 
+## Stored credentials and roles
+
+A scan sends a host's secret to whatever answers at its address, so deciding where a
+stored secret goes is as sensitive as reading it. Only administrators attach a stored
+credential to a host, and an operator cannot move such a host to another port or replace
+its login while keeping the stored sudo password. A path that lets a non-administrator
+send a stored secret somewhere new is in scope.
+
 ## Agentless probe delivery
 
 The probe lands in `/tmp/.bladedr/` under its content hash, and the scan account is

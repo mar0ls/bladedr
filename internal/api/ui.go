@@ -301,6 +301,17 @@ func (a *API) uiEditHost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !isAdmin(r) && h.CredentialID != "" {
+		old, err := a.Store.GetCredential(r.Context(), h.CredentialID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if msg := redirectsStoredSecret(h, old, r); msg != "" {
+			http.Error(w, msg, http.StatusForbidden)
+			return
+		}
+	}
 	h.Hostname = strings.TrimSpace(r.FormValue("hostname"))
 	if m := r.FormValue("mode"); m == store.ModeScanOnly || m == store.ModeScanPlusSensor {
 		h.Mode = m
@@ -380,6 +391,21 @@ func (a *API) uiEditHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/ui/hosts", http.StatusSeeOther)
+}
+
+// redirectsStoredSecret reports why a host edit would send a secret the editor did not
+// supply somewhere new: to another port, or past a pinned key the edit discards.
+func redirectsStoredSecret(h *store.Host, old *store.Credential, r *http.Request) string {
+	newLogin := strings.TrimSpace(r.FormValue("secret")) != ""
+	keepsSudo := len(old.SudoSecretEnc) > 0 && r.FormValue("sudo_password") == ""
+	if newLogin && keepsSudo {
+		return "enter the sudo password too, or ask an administrator: replacing the login re-pins the host key"
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(r.FormValue("ssh_port")))
+	if err == nil && port > 0 && port != h.SSHPort && !newLogin {
+		return "only an administrator may change the port while keeping the stored credential"
+	}
+	return ""
 }
 
 type schedRow struct {
@@ -813,6 +839,11 @@ func (a *API) uiHosts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	counts, err := a.Store.CountHostFindings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	tagFilter := r.URL.Query().Get("tag")
 	wantK, wantV, hasFilter := strings.Cut(tagFilter, "=")
 	rows := make([]hostRow, 0, len(hosts))
@@ -820,15 +851,13 @@ func (a *API) uiHosts(w http.ResponseWriter, r *http.Request) {
 		if hasFilter && h.Tags[wantK] != wantV {
 			continue
 		}
-		open, _ := a.Store.ListObservations(r.Context(), store.ObservationFilter{HostID: h.ID, Status: store.ObsOpen})
-		ebpf, _ := a.Store.ListObservations(r.Context(), store.ObservationFilter{HostID: h.ID, Source: store.SourceEBPFSensor})
 		rows = append(rows, hostRow{
 			Host:         h,
 			TagPairs:     tagPairs(h.Tags),
-			OpenFindings: len(open),
+			OpenFindings: counts[h.ID].Open,
 			LastSeenStr:  lastSeen(h.LastSeen),
 			SensorOn:     h.Mode == "scan_plus_sensor",
-			EbpfCount:    len(ebpf),
+			EbpfCount:    counts[h.ID].EBPF,
 		})
 	}
 	data := map[string]any{

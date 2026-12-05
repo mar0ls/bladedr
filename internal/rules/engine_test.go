@@ -218,6 +218,17 @@ func fixtureSnapshot() *probe.Snapshot {
 	}
 }
 
+// newTestEngine compiles full rules the way they reach the probe.
+func newTestEngine(rs []Rule) (*Engine, error) {
+	br := make([]probe.BundleRule, 0, len(rs))
+	for _, r := range rs {
+		if r.IsEnabled() {
+			br = append(br, r.ToBundleRule())
+		}
+	}
+	return NewEngineFromBundle(probe.RuleBundle{Rules: br})
+}
+
 func TestBuiltinRulesFireOnMaliciousSnapshot(t *testing.T) {
 	rs, err := Builtin()
 	if err != nil {
@@ -226,7 +237,7 @@ func TestBuiltinRulesFireOnMaliciousSnapshot(t *testing.T) {
 	if len(rs) == 0 {
 		t.Fatal("no builtin rules loaded")
 	}
-	eng, err := NewEngine(rs)
+	eng, err := newTestEngine(rs)
 	if err != nil {
 		t.Fatalf("compile engine: %v", err)
 	}
@@ -451,7 +462,7 @@ func TestShellChildOfWebServerEvidenceUsesParentKey(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}

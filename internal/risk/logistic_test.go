@@ -22,7 +22,7 @@ func TestLogisticModelLearnsInstanceShape(t *testing.T) {
 			shapeObservation("same-rule", "/usr/bin/agent", store.ObsFalsePositive),
 		)
 	}
-	m := TrainLogistic(data)
+	m := trainLogisticWith(data, nil)
 	if !m.Trained() {
 		t.Fatal("model with both classes should be trained")
 	}
@@ -46,9 +46,9 @@ func TestLogisticModelLearnsInstanceShape(t *testing.T) {
 }
 
 func TestLogisticModelUntrainedFallsBackToStaticScore(t *testing.T) {
-	m := TrainLogistic([]*store.Observation{
+	m := trainLogisticWith([]*store.Observation{
 		shapeObservation("same-rule", "/tmp/.agent/payload", store.ObsAcknowledged),
-	})
+	}, nil)
 	o := shapeObservation("same-rule", "/tmp/.agent/payload", store.ObsOpen)
 	o.Score = 73
 	res := m.Score(o)
@@ -60,7 +60,7 @@ func TestLogisticModelUntrainedFallsBackToStaticScore(t *testing.T) {
 	}
 }
 
-func TestTrainLogisticDeterministic(t *testing.T) {
+func TestLogisticTrainingDeterministic(t *testing.T) {
 	var data []*store.Observation
 	for i := 0; i < 20; i++ {
 		data = append(data,
@@ -68,7 +68,7 @@ func TestTrainLogisticDeterministic(t *testing.T) {
 			shapeObservation("same-rule", "/usr/bin/agent", store.ObsFalsePositive),
 		)
 	}
-	first, second := TrainLogistic(data), TrainLogistic(data)
+	first, second := trainLogisticWith(data, nil), trainLogisticWith(data, nil)
 	for _, o := range data {
 		if a, b := first.Score(o).Prob, second.Score(o).Prob; a != b {
 			t.Fatalf("training is not deterministic: %.12f vs %.12f", a, b)

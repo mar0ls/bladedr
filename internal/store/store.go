@@ -309,6 +309,12 @@ func reopens(status string, lastSeen, now time.Time, window time.Duration) bool 
 	return now.Sub(lastSeen) >= window
 }
 
+// HostFindingCount is what the host list shows next to each host.
+type HostFindingCount struct {
+	Open int // findings with status open
+	EBPF int // findings reported by the eBPF sensor, in any status
+}
+
 // ObservationFilter narrows list queries. Zero-value fields are ignored.
 type ObservationFilter struct {
 	Verdict    string
@@ -481,6 +487,8 @@ type Store interface {
 	// LastSeen/Count/Score refreshed; new ones are inserted as open.
 	UpsertObservation(ctx context.Context, o *Observation) (*Observation, error)
 	ListObservations(ctx context.Context, f ObservationFilter) ([]*Observation, error)
+	// CountHostFindings returns per-host totals for hosts that have any finding.
+	CountHostFindings(ctx context.Context) (map[string]HostFindingCount, error)
 	GetObservation(ctx context.Context, id string) (*Observation, error)
 	SetObservationStatus(ctx context.Context, id, status string) error
 	SetObservationVerdict(ctx context.Context, id, verdict string, blind bool) error

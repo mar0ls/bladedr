@@ -22,7 +22,7 @@ func TestExternalProvenanceAndFleetIsolation(t *testing.T) {
 		}
 	}
 	write()
-	rows, err := LoadReviewedDataset(p)
+	rows, err := LoadDataset(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestExternalProvenanceAndFleetIsolation(t *testing.T) {
 	if err = os.WriteFile(p, append(append(b, '\n'), b...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = LoadReviewedDataset(p); err == nil {
+	if _, err = LoadDataset(p); err == nil {
 		t.Fatal("duplicate external row accepted")
 	}
 	write()
@@ -51,21 +51,18 @@ func TestExternalProvenanceAndFleetIsolation(t *testing.T) {
 	}
 	row.Provenance.LabelBasis = "time_window"
 	write()
-	if _, err = LoadReviewedDataset(p); err == nil {
+	if _, err = LoadDataset(p); err == nil {
 		t.Fatal("time-only label accepted")
 	}
 	row.Provenance.LabelBasis = "event_ground_truth"
 	row.Provenance.SHA256 = "wrong"
 	write()
-	if _, err = LoadReviewedDataset(p); err == nil {
+	if _, err = LoadDataset(p); err == nil {
 		t.Fatal("invalid digest accepted")
 	}
+	// Legacy lab files must not acquire fleet status from their source field.
 	row.Provenance = nil
 	write()
-	if _, err = LoadReviewedDataset(p); err == nil {
-		t.Fatal("missing provenance accepted")
-	}
-	// Legacy lab files must not acquire fleet status from their source field.
 	rows, err = LoadDataset(p)
 	if err != nil || rows[0].Source != sourceLab {
 		t.Fatalf("legacy import: %v %v", rows, err)

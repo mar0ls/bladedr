@@ -2,7 +2,7 @@
 
 How to run the control plane for real. The [README](../README.md) covers what the
 pieces are; this is about wiring them up. The [user manual](user-manual.pdf)
-covers day-to-day use. Current release: **0.9.8**.
+covers day-to-day use. Current release: **0.9.9**.
 
 - [Layout](#layout)
 - [Requirements](#requirements)
@@ -69,13 +69,13 @@ compiled in. You need no checkout of this repository.
 ```sh
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/compose.example.yml
 ```
 
 **2. Create `.env`**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.8 -keygen
+docker run --rm mar0ls/bladedr:0.9.9 -keygen
 # BLADEDR_NODE_KEY=…   # private (node) — keep secret
 # public_key=…         # seals credentials
 
@@ -90,7 +90,7 @@ chmod 600 .env
 ```
 
 Prefer a template? [`.env.example`](.env.example) lists every setting with how to fill it
-in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/.env.example`),
+in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/.env.example`),
 and covers both compose files.
 
 Back up `BLADEDR_NODE_KEY` somewhere other than this machine **now**. It is the only
@@ -164,15 +164,42 @@ afterwards. Use it the same way as above, with these differences:
 Each [GitHub release](https://github.com/mar0ls/bladedr/releases) has static
 linux/amd64 and linux/arm64 binaries, an SPDX SBOM and `SHA256SUMS`.
 
-**1. Database.** Run ParadeDB somewhere the server can reach — the `db` service from
-[compose.example.yml](compose.example.yml) on its own is fine. Don't use the
-repository's `docker-compose.yml` for this: it is a development database with a fixed
-password.
+**1. Database.** Run ParadeDB somewhere the server can reach. Don't use the
+repository's `docker-compose.yml` for this (a development database with a fixed
+password), or `compose.example.yml` (it requires the server's settings and publishes no
+database port). On the control-plane machine this `compose.yml` is enough, with
+`POSTGRES_PASSWORD=$(openssl rand -hex 24)` in a mode-0600 `.env` next to it:
+
+```yaml
+services:
+  db:
+    image: paradedb/paradedb:0.23.5
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bladedr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: bladedr
+    volumes:
+      - bladedr_pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432" # loopback only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bladedr"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  bladedr_pgdata:
+```
+
+```sh
+docker compose up -d --wait db
+```
 
 **2. Binaries**
 
 ```sh
-V=v0.9.8; ARCH=amd64     # or arm64 — the control plane's own architecture
+V=v0.9.9; ARCH=amd64     # or arm64 — the control plane's own architecture
 base=https://github.com/mar0ls/bladedr/releases/download/$V
 cd "$(mktemp -d)"
 for f in bladedr-server.linux-$ARCH bladectl.linux-$ARCH \
@@ -195,7 +222,7 @@ the one matching each target.
 **3. Configuration** — `/etc/bladedr/server.env`, mode 0600, owned by root:
 
 ```sh
-BLADEDR_DATABASE_URL=postgres://bladedr:<password>@<db-host>:5432/bladedr
+BLADEDR_DATABASE_URL=postgres://bladedr:<password>@<db-host>:5432/bladedr   # 127.0.0.1 for the file above
 BLADEDR_NODE_KEY=<from: bladedr-server -keygen>
 # Without these, SSH scans fail with "no probe binary configured for arch …".
 BLADEDR_PROBE_LINUX_AMD64=/usr/local/lib/bladedr/bladedr-probe.linux-amd64
@@ -272,7 +299,9 @@ journalctl -u bladedr-server | grep -E 'listening|GENERATED password'
    `bladectl hosts add --ip 10.0.0.5 --credential <id> --arch amd64`. Use a dedicated,
    least-privilege scan account; give it sudo only if you want full `/proc` visibility.
    The SSH host key is pinned on the first connection, so make that first scan over a
-   network path you trust.
+   network path you trust. A scan fails with `host key mismatch` if the key changes;
+   after a legitimate rebuild, enter the secret again on the host's edit page, which
+   pins the new key.
 4. **Run a scan** and look at Findings. The first scan of each host sets its baseline;
    drift findings (`baseline-new-*`) appear from the second scan on.
 5. **Schedule** recurring scans (Schedules page).
@@ -287,7 +316,7 @@ and forgets every credential on restart.
 
 ```sh
 bladedr-server -keygen                       # binary
-docker run --rm mar0ls/bladedr:0.9.8 -keygen # image
+docker run --rm mar0ls/bladedr:0.9.9 -keygen # image
 ```
 
 Sensor tokens need no such care: they're per-host, the server stores only digests, and
@@ -295,6 +324,15 @@ deployment mints and rotates them for you. Revoke and redeploy if one leaks.
 
 Keep the server's secrets in a mode-0600 file (`.env` for Compose, the unit's
 `EnvironmentFile` for systemd), never on the command line.
+
+## Sizing
+
+One measurement, as a starting point rather than a guarantee: a 4-vCPU arm64 virtual
+machine running both server and database scanned 150 small SSH targets (containers with
+little to collect) in about 22 s with `BLADEDR_SCAN_WORKERS=16`. With 500,000 synthetic
+findings the findings list and search answered in under 150 ms, the risk queue in about
+1.5 s, and the server used about 250 MB of memory after exporting all of them. Real
+hosts take longer per scan, and the database needs its own memory and disk.
 
 ## TLS
 
@@ -346,9 +384,19 @@ docker compose exec -T db pg_dump -U bladedr bladedr > bladedr-$(date +%F).sql
 pg_dump "$BLADEDR_DATABASE_URL" > bladedr-$(date +%F).sql
 ```
 
-To restore, load the dump into a fresh ParadeDB instance and start the server with the
-same node key; startup migrations reconcile the schema. Keep dumps outside the
-repository — they contain host inventory and (sealed) credentials.
+To restore, start only the database of an empty stack, load the dump, then start the
+server with the same node key; startup migrations reconcile the schema:
+
+```sh
+docker compose up -d --wait db
+docker compose exec -T db psql -U bladedr -d bladedr -q < bladedr-<date>.sql
+docker compose up -d server
+```
+
+ParadeDB creates the `paradedb`, `tiger` and `topology` schemas itself, so `psql`
+reports that each "already exists". Those three errors are expected; any other is not.
+Keep dumps outside the repository — they contain host inventory and (sealed)
+credentials.
 
 ## Upgrades
 
@@ -401,6 +449,14 @@ External rule files or stored overrides of `exec-from-world-writable` and
 `deleted-running-binary` need the new `execution` evidence expression to expose these
 details. Older probes still match the rule without the new fields. Historical findings
 cannot acquire evidence for processes already gone.
+
+### Access rules and isolation (0.9.9)
+
+No migration. Attaching a stored credential to a host through the API now needs an
+administrator, and `PATCH /api/v1/hosts/{id}` rejects fields it cannot change, so check
+automation that runs with an operator account. Earlier versions' `isolate_host` left
+containers connected: on any host that is isolated now and runs containers, approve
+`restore_network` and then `isolate_host` again after the upgrade.
 
 ### Blind flag and redacted exports (0.9.8)
 

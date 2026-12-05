@@ -20,7 +20,7 @@ func TestDeletedExecutableEvidenceDoesNotSuppressSystemBinary(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestTemporaryExecutableEvidenceDoesNotSuppressProbeName(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestSharedLibraryEvidenceDoesNotSuppressWritablePathFinding(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestDeletedLibraryEvidenceDoesNotSuppressFinding(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestLdPreloadEvidenceDisambiguatesSharedExePath(t *testing.T) {
 	if len(selected) != 1 {
 		t.Fatal("rule missing")
 	}
-	eng, err := NewEngine(selected)
+	eng, err := newTestEngine(selected)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -765,6 +765,23 @@ func (m *Memory) enqueueExportsLocked(observationID string, now time.Time) {
 	}
 }
 
+func (m *Memory) CountHostFindings(_ context.Context) (map[string]HostFindingCount, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := map[string]HostFindingCount{}
+	for _, o := range m.obs {
+		c := out[o.HostID]
+		if o.Status == ObsOpen {
+			c.Open++
+		}
+		if o.Source == SourceEBPFSensor {
+			c.EBPF++
+		}
+		out[o.HostID] = c
+	}
+	return out, nil
+}
+
 func (m *Memory) ListObservations(_ context.Context, f ObservationFilter) ([]*Observation, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

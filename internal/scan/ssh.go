@@ -519,7 +519,7 @@ func wrapSudo(pw, cmd string) (string, io.Reader) {
 	// took "pid=1234" as an environment assignment, so the guard compared an empty pid
 	// and refused every kill on a password-sudo host.
 	script := `read -r PW
-printf '%s\n' "$PW" | sudo -S sh -c ` + shellArg(cmd)
+printf '%s\n' "$PW" | sudo -S -p '' sh -c ` + shellArg(cmd)
 	return "sh -c " + shellArg(script), strings.NewReader(pw + "\n")
 }
 

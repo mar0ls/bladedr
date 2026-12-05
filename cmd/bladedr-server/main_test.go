@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -58,5 +59,17 @@ func TestSudoPasswordFor(t *testing.T) {
 		if got := sudoPasswordFor(crypto, &tc.cred, []byte("login-pw")); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A host with a credential but no address used to fall through to the local probe, which
+// would scan the control plane and file the findings under that host.
+func TestHostWithCredentialNeedsAnAddress(t *testing.T) {
+	newTransport := transportFactory(context.Background(), store.NewMemory(), nil, nil, "bladedr-probe", nil)
+	if tr, err := newTransport(&store.Host{Hostname: "web-01", CredentialID: "c"}); err == nil {
+		t.Fatalf("got %T, want an error", tr)
+	}
+	if _, err := newTransport(&store.Host{Hostname: "self"}); err != nil {
+		t.Fatalf("host without a credential must still self-scan: %v", err)
 	}
 }

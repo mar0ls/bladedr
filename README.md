@@ -161,9 +161,9 @@ install (Docker Compose or binaries + systemd), first steps, TLS, backups and up
 [docs/deployment.md](docs/deployment.md).**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.8 -keygen     # mint BLADEDR_NODE_KEY once, back it up
+docker run --rm mar0ls/bladedr:0.9.9 -keygen     # mint BLADEDR_NODE_KEY once, back it up
 docker run -p 127.0.0.1:8080:8080 \
-  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.8
+  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.9
 ```
 
 That is the whole agentless product: the image carries the probe for linux/amd64 and
@@ -381,7 +381,7 @@ command from validated parameters.
 |---|---|---|
 | `kill_process` | `SIGTERM` after confirming `/proc/<pid>/exe` still resolves to `expected_exe` | `pid`, `expected_exe` (absolute) |
 | `disable_systemd_unit` | `systemctl disable --now <unit>` | `unit` (matching `[A-Za-z0-9_.@-]{1,200}`) |
-| `isolate_host` | nftables table `inet bladedr_response` with a default-drop policy, keeping SSH and the control plane reachable | `control_plane_ip` (literal), `control_plane_port` — either may be omitted and is taken from `BLADEDR_SERVER_URL` |
+| `isolate_host` | nftables table `inet bladedr_response` with a default-drop policy on input, output and forward, keeping SSH, the control plane, DHCP and IPv6 neighbour discovery; containers and routed traffic lose the network | `control_plane_ip` (literal), `control_plane_port` — either may be omitted and is taken from `BLADEDR_SERVER_URL` |
 | `restore_network` | drops only the `bladedr_response` table | – |
 
 Actions are created `pending`, and `dry_run` unless `dry_run:false` is passed. Nothing
@@ -472,6 +472,10 @@ policy referencing a kprobe symbol your kernel doesn't export takes the rest dow
 it. `deploy-sensor.sh` works around this by checking each non-syscall symbol against
 `/proc/kallsyms` on the target and setting aside the ones that won't load.
 
+Sensor findings are deduplicated by policy and calling binary, and their evidence
+describes that process (binary, arguments, parent); the policy's kprobe arguments are
+not recorded.
+
 ## Auth and roles
 
 Console and API require auth. A fresh install creates an admin account (password from
@@ -492,8 +496,9 @@ curl -H "$AUTH" -X POST :8080/api/v1/me/password \
 ```
 
 Roles: admin (everything + users/credentials/response decisions), operator (read +
-triage/scan/rules/sensor), viewer (read-only). Only admins create users and assign
-roles. eBPF sensors authenticate machine-to-machine with a per-host token minted at
+triage/scan/rules/sensor), viewer (read-only). Only admins create users, assign
+roles and attach a stored credential to a host through the API; an operator adding a
+host in the console supplies the secret with it. eBPF sensors authenticate machine-to-machine with a per-host token minted at
 `/api/v1/hosts/{id}/sensor-tokens` — the server keeps only the digest, so the table is
 useless to anyone who reads it. Security events (logins, user/role changes, sensor
 deploys, RBAC denials, blocked self-approvals) go to an audit log — `GET

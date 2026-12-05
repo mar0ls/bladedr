@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -91,21 +90,29 @@ func (r *Runner) EnableSensor(ctx context.Context, host *store.Host) error {
 	return r.Store.UpdateHost(ctx, host)
 }
 
-// DisableSensor stops the sensor + Tetragon on the host (best-effort) and sets the
-// host back to scan_only.
+// DisableSensor revokes the host's sensor credentials, sets it back to scan_only and
+// stops the sensor and Tetragon over SSH. The first two happen even when the host cannot
+// be reached, but the failure to stop is returned: Tetragon may still be running there.
 func (r *Runner) DisableSensor(ctx context.Context, host *store.Host) error {
+	var stopErr error
 	if r.NewSensorTransport != nil {
-		if t, pw, err := r.NewSensorTransport(host); err == nil {
-			if err := t.StopSensor(ctx, pw); err != nil {
-				log.Printf("sensor: stop on %s: %v", host.ID, err)
-			}
+		t, pw, err := r.NewSensorTransport(host)
+		if err == nil {
+			err = t.StopSensor(ctx, pw)
 		}
+		stopErr = err
 	}
 	if err := r.Store.RevokeSensorTokens(ctx, host.ID); err != nil {
 		return err
 	}
 	host.Mode = "scan_only"
-	return r.Store.UpdateHost(ctx, host)
+	if err := r.Store.UpdateHost(ctx, host); err != nil {
+		return err
+	}
+	if stopErr != nil {
+		return fmt.Errorf("sensor credential revoked and host set to scan_only, but the sensor could not be stopped on the host: %w", stopErr)
+	}
+	return nil
 }
 
 // Scan runs one agentless scan against host and stores the resulting observations.

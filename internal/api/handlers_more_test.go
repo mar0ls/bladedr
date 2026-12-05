@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"bladedr/internal/store"
@@ -219,5 +221,30 @@ func TestIngestEventsViaSession(t *testing.T) {
 	obs, _ := a.Store.ListObservations(ctx, store.ObservationFilter{HostID: h.ID})
 	if len(obs) != 1 || obs[0].Source != "ebpf_sensor" {
 		t.Fatalf("ingested observations = %v", obs)
+	}
+}
+
+// The export is streamed page by page; it must still return everything once and honour
+// an explicit limit that falls inside a later page.
+func TestExportECSAcrossPages(t *testing.T) {
+	a, tok := newTestAPI(t)
+	total := exportPageSize*2 + 5
+	for i := range total {
+		if _, err := a.Store.UpsertObservation(context.Background(), &store.Observation{
+			HostID: "h1", RuleID: "r", DedupKey: fmt.Sprint("k", i), Severity: "low", Source: "probe",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, want := range map[string]int{"": total, "?limit=7": 7, fmt.Sprintf("?limit=%d", exportPageSize+3): exportPageSize + 3} {
+		w := do(a, "GET", "/api/v1/export/ecs"+query, tok[store.RoleViewer], nil)
+		lines := strings.Split(strings.TrimSpace(w.Body.String()), "\n")
+		seen := map[string]bool{}
+		for _, l := range lines {
+			seen[l] = true
+		}
+		if w.Code != http.StatusOK || len(lines) != want || len(seen) != want {
+			t.Errorf("%q: status %d, %d lines, %d distinct, want %d", query, w.Code, len(lines), len(seen), want)
+		}
 	}
 }

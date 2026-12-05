@@ -3,6 +3,63 @@
 Notable changes. Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [SemVer](https://semver.org).
 
+## [Unreleased]
+
+## [0.9.9] - 2026-12-05
+
+Closes a path from the operator role to stored SSH secrets, makes `isolate_host`
+contain containers, updates dependencies with published advisories and fixes problems
+found by installing and running every tier on real Linux machines. No migration.
+Replace the image, or the server and both probes.
+
+**Check after upgrading:** automation that attaches credentials with an operator account
+now gets 403, and hosts with containers that are isolated need `restore_network` and
+`isolate_host` again.
+
+### Security
+
+- Updated `golang.org/x/crypto` and `golang.org/x/text` past four advisories reachable
+  from the server (denial of service through SSH peers and string preparation), and
+  `cel-go` past one that is not reached. Base images are refreshed and CI now runs
+  `govulncheck`.
+- An operator could add a host at any address with a stored credential's id, and the
+  next scan sent that secret there. Attaching a stored credential through the API now
+  requires an administrator, and an operator can no longer move the port of a host
+  that has a stored credential, or replace its login while keeping the stored sudo
+  password.
+- `isolate_host` filtered only input and output, so containers on an isolated host
+  kept their network, including connections already open. Forwarded traffic is now
+  dropped. Check hosts isolated by an earlier version that run containers.
+- Responses carry `X-Content-Type-Options`, `X-Frame-Options`,
+  `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy`.
+
+### Changed
+
+- `DESIGN.md` describes what is built; the deployment guide and manual gained restore,
+  host-key, sizing and sensor notes.
+- The ECS export is streamed in pages and the Hosts page counts findings in the
+  database. With 500,000 findings both loaded them all into memory.
+
+### Removed
+
+- Functions only tests used: `risk.LoadReviewedDataset`, `risk.TrainLogistic`,
+  `rules.NewEngine` and `secrets.FromPublicKey`.
+
+### Fixed
+
+- The documented database step of the systemd installation could not work.
+- `scripts/demo.sh` waited on a missing route and did not wait for its scan.
+- `isolate_host` blocked DHCP renewal, so a leased host would eventually lose its
+  address. DHCP and IPv6 neighbour discovery are now allowed.
+- Disabling the eBPF sensor reported success when the host could not be reached,
+  leaving Tetragon running. It still revokes the credential, and now returns the error.
+- A host with a credential but no address was scanned with the local probe; the scan
+  now fails with that reason.
+- `bladedr-lab --out` and `--scenes-out` mangled absolute paths.
+- Response action errors no longer include the `sudo` password prompt.
+- `PATCH /api/v1/hosts/{id}` answered 200 and changed nothing for `credential_id`
+  and `ssh_port`. Both are now applied, and unknown fields are rejected with 400.
+
 ## [0.9.8] - 2026-12-04
 
 Fixes the risk queue and the redacted export from 0.9.7, adds an export of the

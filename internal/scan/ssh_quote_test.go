@@ -64,8 +64,8 @@ func TestWrapSudoDoesNotLeakPasswordInCommandText(t *testing.T) {
 	if strings.Contains(got, pw) {
 		t.Fatalf("password leaked into command text (visible to any local account via ps): %q", got)
 	}
-	if !strings.Contains(got, "sudo -S sh -c") {
-		t.Fatalf("wrapSudo should run the command under sh -c: %q", got)
+	if !strings.Contains(got, "sudo -S -p") {
+		t.Fatalf("wrapSudo should run the command under sh -c with an empty prompt: %q", got)
 	}
 	if stdin == nil {
 		t.Fatal("a password-escalation command must carry the password as stdin")
@@ -92,7 +92,7 @@ func TestWrapSudoKeepsCompoundCommandsIntact(t *testing.T) {
 	// Stub sudo: drop the -S flag and exec the rest, so "sudo -S sh -c '…'" behaves like
 	// a real sudo would without needing one.
 	if err := os.WriteFile(filepath.Join(dir, "sudo"),
-		[]byte("#!/bin/sh\n[ \"$1\" = \"-S\" ] && shift\ncat >/dev/null\nexec \"$@\"\n"), 0o755); err != nil {
+		[]byte("#!/bin/sh\n[ \"$1\" = \"-S\" ] && shift\n[ \"$1\" = \"-p\" ] && shift 2\ncat >/dev/null\nexec \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 

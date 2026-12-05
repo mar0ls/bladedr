@@ -579,6 +579,26 @@ func (p *Postgres) ListObservations(ctx context.Context, f ObservationFilter) ([
 	return out, rows.Err()
 }
 
+func (p *Postgres) CountHostFindings(ctx context.Context) (map[string]HostFindingCount, error) {
+	rows, err := p.pool.Query(ctx, `SELECT host_id,
+		  count(*) FILTER (WHERE status = $1), count(*) FILTER (WHERE source = $2)
+		FROM observations GROUP BY host_id`, ObsOpen, SourceEBPFSensor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]HostFindingCount{}
+	for rows.Next() {
+		var id string
+		var c HostFindingCount
+		if err := rows.Scan(&id, &c.Open, &c.EBPF); err != nil {
+			return nil, err
+		}
+		out[id] = c
+	}
+	return out, rows.Err()
+}
+
 func (p *Postgres) GetObservation(ctx context.Context, id string) (*Observation, error) {
 	row := p.pool.QueryRow(ctx, `SELECT `+obsCols+` FROM observations WHERE id=$1`, id)
 	o, err := scanObs(row)

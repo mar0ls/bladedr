@@ -17,7 +17,7 @@
 \usepackage{titlesec}
 \usepackage[hidelinks,bookmarksnumbered]{hyperref}
 
-\newcommand{\bversion}{0.9.8}
+\newcommand{\bversion}{0.9.9}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 
@@ -135,9 +135,9 @@ server, and your own Tetragon policies.
 \begin{lstlisting}[language=bash]
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/compose.example.yml
 
-docker run --rm mar0ls/bladedr:0.9.8 -keygen   # prints BLADEDR_NODE_KEY
+docker run --rm mar0ls/bladedr:0.9.9 -keygen   # prints BLADEDR_NODE_KEY
 
 cat > .env <<EOF
 BLADEDR_NODE_KEY=<the private key printed above>
@@ -178,8 +178,9 @@ BLADEDR_PROBE_LINUX_AMD64=/usr/local/lib/bladedr/bladedr-probe.linux-amd64
 BLADEDR_PROBE_LINUX_ARM64=/usr/local/lib/bladedr/bladedr-probe.linux-arm64
 \end{lstlisting}
 
-The complete unit file and the step-by-step commands are in
-\code{docs/deployment.md}.
+The database file for a single machine, the complete unit file and the step-by-step
+commands are in \code{docs/deployment.md}. \code{compose.example.yml} cannot serve as
+the database for this setup: it publishes no database port.
 
 \section{The node key}
 
@@ -240,6 +241,15 @@ curl -fsS -H "$AUTH" -H 'content-type: application/json' \
 
 bladectl hosts add --hostname web-01 --ip 10.0.0.5 \
   --credential <credential-id> --arch amd64
+\end{lstlisting}
+
+Attaching a stored credential through the API requires an administrator. To rotate
+a secret, create the new credential and repoint the host:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X PATCH "$BLADEDR_SERVER_URL/api/v1/hosts/<host-id>" \
+  -d '{"credential_id":"<new-credential-id>"}'
 \end{lstlisting}
 
 The host's SSH key is pinned on the first connection. Make the first scan over a
@@ -478,7 +488,7 @@ Playbook & Effect & Parameters \\
 \endhead
 \code{kill_process} & Sends SIGTERM after checking the process still runs the expected executable. & \code{pid}, \code{expected_exe} \\
 \code{disable_systemd_unit} & Disables and stops a unit. & \code{unit} \\
-\code{isolate_host} & Default-drop nftables table that keeps SSH and the control plane reachable. & \code{control_plane_ip}, \code{control_plane_port} \\
+\code{isolate_host} & Default-drop nftables table that keeps SSH, the control plane, DHCP and IPv6 neighbour discovery. Containers and routed traffic lose the network. & \code{control_plane_ip}, \code{control_plane_port} \\
 \code{restore_network} & Removes that table. & none \\
 \bottomrule
 \end{longtable}
@@ -494,6 +504,9 @@ bladectl responses approve <action-id>      # as another administrator
 bladectl responses reject --reason "wrong host" <action-id>
 bladectl responses status <action-id>
 \end{lstlisting}
+
+Isolation is containment of a host, not protection against someone who already has root
+on it. It cuts connections that were open before, including those of containers.
 
 For \code{isolate_host} the control plane address must be a literal IP, given as a
 parameter or through \code{BLADEDR_SERVER_URL}. With only one administrator,
@@ -522,6 +535,12 @@ BLADEDR_POLICY_DIR=./policies \
 Each host gets its own ingest token; the server stores only a digest of it.
 Tetragon refuses the whole set if one policy fails to load, for example because
 the kernel does not export a referenced symbol.
+
+Sensor findings are deduplicated by policy and by the binary of the process that
+triggered it; the evidence shows that process (binary, arguments, parent) for the
+latest hit, not the policy's own arguments. A policy on execution from \code{/tmp},
+for example, names the caller, such as a shell. Events collected while the server is
+unreachable are delivered when it returns.
 
 % ---------------------------------------------------------------------------
 \chapter{Exporting findings}
@@ -558,7 +577,7 @@ Role & May \\
 \midrule
 \endhead
 viewer & Read, and manage the own password and MFA. \\
-operator & Also triage, scan, manage rules, hosts and sensors. \\
+operator & Also triage, scan, manage rules, hosts and sensors. May enter new secrets for a host, but not attach a stored credential, or redirect one by changing its port or replacing only the login. \\
 admin & Everything, including users, credentials, response decisions, export targets, retention, audit and risk exports. \\
 \bottomrule
 \end{longtable}
@@ -604,8 +623,18 @@ A backup is the database dump \emph{and} the node key.
 docker compose exec -T db pg_dump -U bladedr bladedr > bladedr-$(date +%F).sql
 \end{lstlisting}
 
-Restore the dump into an empty ParadeDB instance and start the server with the
-same node key.
+To restore, start only the database of an empty stack, load the dump, then start
+the server with the same node key in \code{.env}:
+
+\begin{lstlisting}[language=bash]
+docker compose up -d --wait db
+docker compose exec -T db psql -U bladedr -d bladedr -q < bladedr-<date>.sql
+docker compose up -d server
+\end{lstlisting}
+
+ParadeDB creates a few schemas itself, so \code{psql} reports
+\code{schema "paradedb" already exists} and the same for \code{tiger} and
+\code{topology}. Those three errors are expected; any other error is not.
 
 \section{Upgrading}
 
@@ -613,6 +642,11 @@ Back up, then replace the image tag in \code{compose.yml} and run
 \code{docker compose pull && docker compose up -d}. With binaries, replace the
 server and both probes together. Migrations run at startup and cannot be rolled
 back. Afterwards check \code{/readyz} and run one scan.
+
+\textbf{Coming from 0.9.8 or earlier.} \code{isolate_host} did not cut containers
+off. If a host running containers is isolated, approve \code{restore_network} and
+\code{isolate_host} again. Automation using an operator account can no longer attach
+stored credentials.
 
 \textbf{Coming from 0.9.7.} That version recorded every verdict from the Findings
 page as blind. If analysts also used the Risk queue, empty the agreement sample
@@ -644,6 +678,8 @@ Scan fails on locking & \code{flock} is missing or another scan holds the lock. 
 \code{staging dir ... has unsafe mode} & Someone else controls \code{/tmp/.bladedr}. Inspect it before removing it. \\
 Every request answers 403 after sign-in & The password must be changed first. \\
 Credential creation answers 503 & No node key is configured. \\
+\code{host key mismatch} & The host presents a different SSH key than the pinned one. After a legitimate rebuild, enter the secret again on the host's edit page in the console; this pins the new key on the next scan. Otherwise investigate. \\
+Disabling the sensor reports an error & The credential is revoked, but Tetragon may still run. Fix SSH access and disable again, or remove the \code{bladedr-tetragon} container and the \code{bladedr-sensor} unit on the host. \\
 Container unhealthy with TLS enabled & The built-in healthcheck uses HTTP; use the TLS compose file. \\
 Risk model not trained & Record at least one confirmed and one false-positive verdict. \\
 \bottomrule
