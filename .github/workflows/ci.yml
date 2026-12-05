@@ -61,6 +61,25 @@ jobs:
             echo "::error::the Postgres store contract was skipped; the production backend went untested"
             exit 1
           fi
+      # The transport tests execute the remote scripts in a real shell over a real SSH
+      # session, and skip where flock or sha256sum is missing. Assert they ran here.
+      - name: assert the SSH transport ran against a real shell
+        run: |
+          go test -count=1 -run 'OverRealShell|RefusesAChangedHostKey|ProbeThatFails|KillsAProcess|ScheduledFleet' -v ./internal/scan/ | tee shell.log
+          if grep -q -- '--- SKIP' shell.log; then
+            echo "::error::the SSH transport tests were skipped"
+            exit 1
+          fi
+      # The deploy script writes /opt/bladedr and /etc/systemd, so this one runs as root
+      # in a throwaway container rather than on the runner.
+      - name: sensor deploy against a real shell (container)
+        run: |
+          docker run --rm -v "$PWD":/src -v "$(go env GOMODCACHE)":/go/pkg/mod -w /src golang:1.26 \
+            sh -c 'BLADEDR_TEST_SENSOR_DEPLOY=1 go test -count=1 -run SensorDeploy -v ./internal/scan/' | tee deploy.log
+          if grep -q -- '--- SKIP' deploy.log; then
+            echo "::error::the sensor deploy test was skipped"
+            exit 1
+          fi
       - name: upload coverage
         uses: codecov/codecov-action@18283e04ce6e62d37312384ff67231eb8fd56d24 # v5
         with:

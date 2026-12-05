@@ -1325,13 +1325,25 @@ func (m *Memory) ListAudit(ctx context.Context, limit int) ([]*AuditEvent, error
 func (m *Memory) ListAuditPage(_ context.Context, filter AuditFilter) ([]*AuditEvent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	// Same order as Postgres (ts DESC, id DESC): the cursor is (time, id), so events
+	// sharing a timestamp must be ordered by id or a page boundary can skip one.
+	events := make([]*AuditEvent, len(m.audit))
+	copy(events, m.audit)
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].Time.Equal(events[j].Time) {
+			return events[i].Time.After(events[j].Time)
+		}
+		return events[i].ID > events[j].ID
+	})
 	limit := filter.Limit
-	if limit <= 0 || limit > len(m.audit) {
-		limit = len(m.audit)
+	if limit <= 0 || limit > len(events) {
+		limit = len(events)
 	}
 	out := make([]*AuditEvent, 0, limit)
-	for i := len(m.audit) - 1; i >= 0 && len(out) < limit; i-- { // newest first
-		e := m.audit[i]
+	for _, e := range events {
+		if len(out) == limit {
+			break
+		}
 		if !filter.BeforeTime.IsZero() && (e.Time.After(filter.BeforeTime) || (e.Time.Equal(filter.BeforeTime) && e.ID >= filter.BeforeID)) {
 			continue
 		}

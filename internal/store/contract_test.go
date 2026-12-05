@@ -102,6 +102,7 @@ func runStoreContract(t *testing.T, open newStore) {
 		{"SensorTokenScope", contractSensorTokenScope},
 		{"RetentionArchives", contractRetention},
 	}
+	cases = append(cases, moreContractCases()...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(t, context.Background(), open(t))

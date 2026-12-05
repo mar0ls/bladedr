@@ -1,0 +1,49 @@
+name: live-host
+
+# Runs scripts/live-host.sh on fresh GitHub runners, one per architecture: a root scan
+# over SSH, server-push sensor deploy with real Tetragon and findings from it, approved
+# response actions, sensor removal, and a scheduled scan of an sshd container fleet
+# under full CPU load. The runners are throwaway VMs on real x86_64 and arm64 hardware,
+# which is the only reason the script is allowed to change the host it runs on.
+on:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'scripts/live-host.sh'
+      - 'scripts/live/**'
+      - '.github/workflows/live.yml'
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - name: host
+        run: |
+          uname -a
+          nproc
+          lscpu | grep -E 'Model name|Hypervisor' || true
+          ls -l /sys/kernel/btf/vmlinux
+      - name: live-host checks
+        env:
+          BLADEDR_LIVE_DISPOSABLE: '1'
+          LIVE_FLEET: '20'
+        run: scripts/live-host.sh
