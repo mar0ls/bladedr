@@ -24,6 +24,9 @@ versions follow [SemVer](https://semver.org).
   address. DHCP and IPv6 neighbour discovery are now allowed.
 - Disabling the eBPF sensor reported success when the host could not be reached,
   leaving Tetragon running. It still revokes the credential, and now returns the error.
+- A host with a credential but no address was scanned with the local probe; the scan
+  now fails with that reason.
+- `bladedr-lab --out` and `--scenes-out` mangled absolute paths.
 - Response action errors no longer include the `sudo` password prompt.
 - `PATCH /api/v1/hosts/{id}` answered 200 and changed nothing for `credential_id`
   and `ssh_port`. Both are now applied, and unknown fields are rejected with 400.

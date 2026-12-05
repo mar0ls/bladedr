@@ -229,6 +229,9 @@ func setupLogging() {
 // signer, selects the probe binary for the host arch, and pins the host key (TOFU).
 func transportFactory(ctx context.Context, st store.Store, crypto *secrets.Crypto, probeBins map[string][]byte, localProbe string, extra []string) func(*store.Host) (scan.Transport, error) {
 	return func(h *store.Host) (scan.Transport, error) {
+		if h.CredentialID != "" && h.PrimaryIP == "" {
+			return nil, fmt.Errorf("host has a credential but no primary_ip to connect to")
+		}
 		if h.CredentialID == "" || h.PrimaryIP == "" {
 			if localProbe == "" {
 				return nil, fmt.Errorf("host has no credential/IP and local probe is disabled")
