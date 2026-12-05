@@ -44,15 +44,6 @@ type DatasetProvenance struct {
 // LoadDataset reads lab or reviewed external JSONL. Missing files return nil.
 // Required fields are rule_id, category, severity and an explicit label.
 func LoadDataset(path string) ([]*store.Observation, error) {
-	return loadDataset(path, false)
-}
-
-// LoadReviewedDataset requires provenance and evidence for every external row.
-func LoadReviewedDataset(path string) ([]*store.Observation, error) {
-	return loadDataset(path, true)
-}
-
-func loadDataset(path string, requireProvenance bool) ([]*store.Observation, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -79,9 +70,6 @@ func loadDataset(path string, requireProvenance bool) ([]*store.Observation, err
 		var r datasetRecord
 		if err := json.Unmarshal(line, &r); err != nil {
 			return nil, fmt.Errorf("%s:%d: decode record: %w", path, lineNumber, err)
-		}
-		if requireProvenance && (r.Provenance == nil || len(r.Evidence) == 0) {
-			return nil, fmt.Errorf("%s:%d: reviewed import requires provenance and evidence", path, lineNumber)
 		}
 		if r.RuleID == "" {
 			return nil, fmt.Errorf("%s:%d: rule_id is required", path, lineNumber)

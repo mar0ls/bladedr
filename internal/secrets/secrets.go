@@ -46,15 +46,6 @@ func FromNodeKey(privB64 string) (*Crypto, error) {
 	return &Crypto{pub: &pub, priv: priv}, nil
 }
 
-// FromPublicKey builds a seal-only Crypto (server-without-node mode).
-func FromPublicKey(pubB64 string) (*Crypto, error) {
-	pub, err := decodeKey(pubB64)
-	if err != nil {
-		return nil, fmt.Errorf("public key: %w", err)
-	}
-	return &Crypto{pub: pub}, nil
-}
-
 // PublicKey returns the base64 public key this Crypto seals to.
 func (c *Crypto) PublicKey() string { return b64(c.pub[:]) }
 

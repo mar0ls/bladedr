@@ -6,7 +6,7 @@ import (
 )
 
 func TestSealOpenRoundTrip(t *testing.T) {
-	pub, priv, err := GenerateKeyPair()
+	_, priv, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
@@ -16,10 +16,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 		t.Fatalf("FromNodeKey: %v", err)
 	}
 	// Server seals with only the public key (cannot open).
-	server, err := FromPublicKey(pub)
-	if err != nil {
-		t.Fatalf("FromPublicKey: %v", err)
-	}
+	server := &Crypto{pub: node.pub}
 	if server.CanOpen() {
 		t.Fatal("seal-only Crypto must not be able to open")
 	}

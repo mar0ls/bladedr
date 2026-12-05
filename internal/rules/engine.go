@@ -28,18 +28,6 @@ type compiledRule struct {
 	dedup    []cel.Program
 }
 
-// NewEngine compiles the given full rules (server-side). Only the match logic is
-// used; metadata is ignored here.
-func NewEngine(rs []Rule) (*Engine, error) {
-	br := make([]probe.BundleRule, 0, len(rs))
-	for _, r := range rs {
-		if r.IsEnabled() {
-			br = append(br, r.ToBundleRule())
-		}
-	}
-	return NewEngineFromBundle(probe.RuleBundle{Rules: br})
-}
-
 // NewEngineFromBundle compiles the probe-facing bundle rules. This is what the
 // probe uses on the host: it has no rule metadata, only match logic.
 func NewEngineFromBundle(b probe.RuleBundle) (*Engine, error) {

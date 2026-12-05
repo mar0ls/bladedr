@@ -38,11 +38,7 @@ const (
 	logisticL2           = 1e-3
 )
 
-// TrainLogistic fits the challenger on the explicitly assessed subset of obs.
-func TrainLogistic(obs []*store.Observation) *LogisticModel {
-	return trainLogisticWith(obs, Features)
-}
-
+// trainLogisticWith fits the challenger on the explicitly assessed subset of obs.
 func trainLogisticWith(obs []*store.Observation, feats featureFn) *LogisticModel {
 	m := &LogisticModel{weights: map[string]float64{}, feats: feats}
 	if feats == nil {
