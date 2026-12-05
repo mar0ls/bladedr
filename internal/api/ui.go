@@ -839,6 +839,11 @@ func (a *API) uiHosts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	counts, err := a.Store.CountHostFindings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	tagFilter := r.URL.Query().Get("tag")
 	wantK, wantV, hasFilter := strings.Cut(tagFilter, "=")
 	rows := make([]hostRow, 0, len(hosts))
@@ -846,15 +851,13 @@ func (a *API) uiHosts(w http.ResponseWriter, r *http.Request) {
 		if hasFilter && h.Tags[wantK] != wantV {
 			continue
 		}
-		open, _ := a.Store.ListObservations(r.Context(), store.ObservationFilter{HostID: h.ID, Status: store.ObsOpen})
-		ebpf, _ := a.Store.ListObservations(r.Context(), store.ObservationFilter{HostID: h.ID, Source: store.SourceEBPFSensor})
 		rows = append(rows, hostRow{
 			Host:         h,
 			TagPairs:     tagPairs(h.Tags),
-			OpenFindings: len(open),
+			OpenFindings: counts[h.ID].Open,
 			LastSeenStr:  lastSeen(h.LastSeen),
 			SensorOn:     h.Mode == "scan_plus_sensor",
-			EbpfCount:    len(ebpf),
+			EbpfCount:    counts[h.ID].EBPF,
 		})
 	}
 	data := map[string]any{

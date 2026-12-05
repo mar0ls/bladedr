@@ -18,6 +18,11 @@ versions follow [SemVer](https://semver.org).
 - Responses carry `X-Content-Type-Options`, `X-Frame-Options`,
   `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy`.
 
+### Changed
+
+- The ECS export is streamed in pages and the Hosts page counts findings in the
+  database. With 500,000 findings both loaded them all into memory.
+
 ### Fixed
 
 - `isolate_host` blocked DHCP renewal, so a leased host would eventually lose its

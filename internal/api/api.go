@@ -1421,6 +1421,8 @@ func (a *API) runSchedule(w http.ResponseWriter, r *http.Request) {
 // exportECS streams matching observations as ECS NDJSON (one JSON doc per line),
 // the format Elasticsearch/Filebeat/Logstash and most SIEMs ingest directly.
 // Filters mirror the observations API (host, severity, status, source, rule, q).
+const exportPageSize = 1000
+
 func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.ObservationFilter{
@@ -1431,10 +1433,19 @@ func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 		RuleID:   q.Get("rule"),
 		Query:    q.Get("q"),
 	}
+	remaining := 0 // 0 = everything
 	if l := q.Get("limit"); l != "" {
-		f.Limit, _ = strconv.Atoi(l)
+		remaining, _ = strconv.Atoi(l)
 	}
-	obs, err := a.Store.ListObservations(r.Context(), f)
+	// Read in pages: loading a large fleet's findings at once costs gigabytes.
+	page := func() ([]*store.Observation, error) {
+		f.Limit = exportPageSize
+		if remaining > 0 && remaining < f.Limit {
+			f.Limit = remaining
+		}
+		return a.Store.ListObservations(r.Context(), f)
+	}
+	obs, err := page()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1446,9 +1457,27 @@ func (a *API) exportECS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	enc := json.NewEncoder(w)
-	for _, o := range obs {
-		if err := enc.Encode(export.ToECS(o, byID[o.HostID])); err != nil {
-			return // client gone
+	for {
+		for _, o := range obs {
+			if err := enc.Encode(export.ToECS(o, byID[o.HostID])); err != nil {
+				return // client gone
+			}
+		}
+		if remaining > 0 {
+			if remaining -= len(obs); remaining <= 0 {
+				return
+			}
+		}
+		if len(obs) < f.Limit {
+			return
+		}
+		last := obs[len(obs)-1]
+		f.BeforeTime, f.BeforeID = last.LastSeen, last.ID
+		if obs, err = page(); err != nil {
+			// The status is already sent; breaking the connection is the only way to
+			// stop a partial file from looking complete.
+			slog.Error("ecs export interrupted", "error", err)
+			panic(http.ErrAbortHandler)
 		}
 	}
 }

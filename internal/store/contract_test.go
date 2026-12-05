@@ -89,6 +89,7 @@ func runStoreContract(t *testing.T, open newStore) {
 		{"ObservationDedup", contractObservationDedup},
 		{"ObservationVerdict", contractObservationVerdict},
 		{"ObservationCursorPagination", contractObservationCursor},
+		{"HostFindingCounts", contractHostFindingCounts},
 		{"ScanJobClaimIsExclusive", contractScanJobClaimExclusive},
 		{"ScanJobLeaseReclaim", contractScanJobLeaseReclaim},
 		{"ScanJobRetryThenTerminal", contractScanJobRetry},
@@ -987,5 +988,29 @@ func contractHostInventory(t *testing.T, ctx context.Context, s Store) {
 		if inv.UpdatedAt.IsZero() {
 			t.Fatal("updated_at not set")
 		}
+	}
+}
+
+func contractHostFindingCounts(t *testing.T, ctx context.Context, s Store) {
+	a, b := mustHost(t, ctx, s), mustHost(t, ctx, s)
+	now := time.Now().UTC()
+	closed := mustObs(t, ctx, s, a.ID, "closed", now)
+	mustObs(t, ctx, s, a.ID, "open", now)
+	if err := s.SetObservationStatus(ctx, closed.ID, ObsResolved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertObservation(ctx, &Observation{HostID: a.ID, Source: SourceEBPFSensor, RuleID: "p", Severity: "high", DedupKey: "sensor"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CountHostFindings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (HostFindingCount{Open: 2, EBPF: 1}); got[a.ID] != want {
+		t.Errorf("counts = %+v, want %+v", got[a.ID], want)
+	}
+	if got[b.ID] != (HostFindingCount{}) {
+		t.Errorf("host without findings = %+v", got[b.ID])
 	}
 }
