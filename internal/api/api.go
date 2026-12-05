@@ -56,6 +56,9 @@ type API struct {
 	TrustedProxies []*net.IPNet
 	// SecureCookies marks the session cookie Secure (HTTPS-only). Enable behind TLS.
 	SecureCookies bool
+	// TrustedOrigins are extra origins ("https://host[:port]") whose browsers may send
+	// state-changing requests. Needed only when a proxy rewrites the Host header.
+	TrustedOrigins []string
 	// Policies is the eBPF TracingPolicy catalog the sensor ships (from
 	// BLADEDR_POLICY_DIR), shown in the UI so operators can see runtime coverage.
 	Policies []sensor.PolicyMeta
@@ -158,7 +161,24 @@ func (a *API) Routes() http.Handler {
 	// Every route except the public ones (login, healthz, login page) requires an
 	// authenticated session; mutations and admin areas are gated by role (RBAC). The
 	// outer observe wrapper records metrics + access logs for all requests.
-	return a.observe(securityHeaders(a.authMiddleware(mux)))
+	return a.observe(securityHeaders(a.crossOriginProtection(a.authMiddleware(mux))))
+}
+
+// crossOriginProtection refuses state-changing requests a browser sends from another
+// origin. SameSite=Lax alone does not cover a sibling subdomain, which counts as the
+// same site, or the login form, which needs no cookie. Clients that are not browsers
+// send neither Sec-Fetch-Site nor Origin and are unaffected.
+func (a *API) crossOriginProtection(next http.Handler) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	for _, origin := range a.TrustedOrigins {
+		if err := cop.AddTrustedOrigin(origin); err != nil {
+			slog.Error("ignoring invalid trusted origin", "origin", origin, "error", err)
+		}
+	}
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusForbidden, "cross-origin request refused; if a proxy rewrites the Host header, keep the original or list the console's origin in BLADEDR_TRUSTED_ORIGINS")
+	}))
+	return cop.Handler(next)
 }
 
 // securityHeaders keeps the console out of frames and stops browsers guessing content

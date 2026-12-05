@@ -53,13 +53,8 @@ func (e ErrSensorNotConfigured) Error() string { return string(e) }
 // EnableSensor deploys + starts the eBPF sensor on the host (over SSH) and sets the
 // host to scan_plus_sensor.
 func (r *Runner) EnableSensor(ctx context.Context, host *store.Host) error {
-	arch := host.Arch
-	if arch == "" {
-		arch = "amd64"
-	}
-	bin := r.SensorBins[arch]
-	if bin == nil {
-		return ErrSensorNotConfigured(fmt.Sprintf("no sensor binary for arch %q (set BLADEDR_SENSOR_LINUX_%s)", arch, strings.ToUpper(arch)))
+	if len(r.SensorBins) == 0 {
+		return ErrSensorNotConfigured("no sensor binary configured (set BLADEDR_SENSOR_LINUX_AMD64 and BLADEDR_SENSOR_LINUX_ARM64)")
 	}
 	if len(r.PolicyTar) == 0 {
 		return ErrSensorNotConfigured("no policy bundle configured (set BLADEDR_POLICY_DIR)")
@@ -70,6 +65,19 @@ func (r *Runner) EnableSensor(ctx context.Context, host *store.Host) error {
 	t, pw, err := r.NewSensorTransport(host)
 	if err != nil {
 		return err
+	}
+	// The recorded arch may be missing or wrong (it defaulted to amd64 before 0.9.10),
+	// so ask the host; a binary for the wrong arch would only fail once it is running.
+	arch, err := t.RemoteArch(ctx)
+	if err != nil {
+		return err
+	}
+	if arch == "" {
+		return fmt.Errorf("host architecture is not supported by the sensor (amd64 and arm64 are)")
+	}
+	bin := r.SensorBins[arch]
+	if bin == nil {
+		return ErrSensorNotConfigured(fmt.Sprintf("no sensor binary for arch %q (set BLADEDR_SENSOR_LINUX_%s)", arch, strings.ToUpper(arch)))
 	}
 	rawToken := auth.NewToken()
 	expires := time.Now().UTC().Add(90 * 24 * time.Hour)
@@ -87,6 +95,7 @@ func (r *Runner) EnableSensor(ctx context.Context, host *store.Host) error {
 		return fmt.Errorf("revoke superseded sensor credentials: %w", err)
 	}
 	host.Mode = "scan_plus_sensor"
+	host.Arch = arch
 	return r.Store.UpdateHost(ctx, host)
 }
 
@@ -468,11 +477,9 @@ func (t LocalTransport) RunProbe(ctx context.Context, bundle probe.RuleBundle, e
 		return res, err
 	}
 	defer os.Remove(tmp.Name())
-	if err := json.NewEncoder(tmp).Encode(bundle); err != nil {
-		tmp.Close()
+	if err := errors.Join(json.NewEncoder(tmp).Encode(bundle), tmp.Close()); err != nil {
 		return res, err
 	}
-	tmp.Close()
 
 	args := []string{"--rules", tmp.Name()}
 	if emitSnapshot {

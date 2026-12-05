@@ -105,7 +105,7 @@ paths:
       responses: {'200': {description: Batch accepted}, '413': {$ref: '#/components/responses/Error'}}
   /api/v1/credentials:
     get: {operationId: listCredentials, responses: {'200': {description: Credential metadata}}}
-    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key or password; ssh_agent is rejected), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
+    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key or password; ssh_agent is rejected), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe, response actions and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
   /api/v1/credentials/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     delete: {operationId: deleteCredential, responses: {'204': {description: Credential deleted}}}
@@ -365,7 +365,7 @@ components:
         os_name: {type: string}
         os_version: {type: string}
         kernel: {type: string}
-        arch: {type: string, enum: [amd64, arm64]}
+        arch: {type: string, enum: [amd64, arm64], description: Optional; the scanner asks the host and records what it reports}
         mode: {type: string, enum: [scan_only, scan_plus_sensor]}
         status: {type: string, enum: [pending, online, unreachable, disabled]}
         tags: {type: object, additionalProperties: {type: string}}

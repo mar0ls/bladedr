@@ -119,7 +119,7 @@ func hosts(c *client, args []string, out, errOut io.Writer) error {
 		hostname := fs.String("hostname", "", "inventory hostname")
 		ip := fs.String("ip", "", "primary IP or DNS name")
 		port := fs.Int("ssh-port", 22, "SSH port")
-		arch := fs.String("arch", "amd64", "target architecture")
+		arch := fs.String("arch", "", "target architecture (amd64 or arm64); detected on first contact when empty")
 		credential := fs.String("credential", "", "credential id")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err

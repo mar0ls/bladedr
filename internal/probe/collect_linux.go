@@ -99,10 +99,10 @@ func Collect() (*Snapshot, error) {
 	s.Facts["kernel_lockdown"] = parseLockdown(readFile("/sys/kernel/security/lockdown"))
 	// Yama ptrace_scope: surface the runtime value as a fact only when 0 is a genuine
 	// weakening, not the distro default. RHEL/Fedora ship ptrace_scope=0 as their
-	// vendor default (Debian/Ubuntu ship 1); flagging that everywhere is pure noise.
+	// vendor default (Ubuntu ships 1); flagging that everywhere is pure noise.
 	// So a runtime 0 that matches the vendor-shipped default is suppressed.
 	if v, err := strconv.Atoi(strings.TrimSpace(readFile("/proc/sys/kernel/yama/ptrace_scope"))); err == nil {
-		if !(v == 0 && yamaVendorDefault() == 0) {
+		if v != 0 || yamaVendorDefault() != 0 {
 			s.Facts["yama_ptrace_scope"] = v
 		}
 	}
@@ -1797,11 +1797,29 @@ func collectUnverifiedRepos() []string {
 // kernel.yama.ptrace_scope=0 there by default (10-default-yama-scope.conf), which
 // is not "someone disabling hardening" (it caused a false positive on every
 // RHEL-family host, doubled by the /lib -> /usr/lib symlink).
-// yamaVendorDefault returns the distro's vendor-shipped kernel.yama.ptrace_scope
-// default (from /usr/lib/sysctl.d, /lib/sysctl.d) or -1 if none ships one. Used to
-// tell a genuine weakening (runtime 0 where the vendor default is 1, e.g. on
-// Debian/Ubuntu) from the RHEL/Fedora default (vendor ships 0).
+// yamaVendorDefault returns the distro's shipped kernel.yama.ptrace_scope default, or
+// -1 if unknown. Used to tell a genuine weakening (runtime 0 where the default is 1)
+// from the RHEL/Fedora and Debian default of 0.
 func yamaVendorDefault() int {
+	return yamaDefault(yamaVendorFiles(), readFile("/etc/os-release"))
+}
+
+// yamaDefault fills in what no vendor file states. Debian ships none and its kernel
+// starts Yama at 0, so without this every untouched Debian host was reported.
+func yamaDefault(fromFiles int, osRelease string) int {
+	if fromFiles != -1 {
+		return fromFiles
+	}
+	for _, line := range nonEmptyLines(osRelease) {
+		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "ID="); ok && strings.Trim(id, `"'`) == "debian" {
+			return 0
+		}
+	}
+	return -1
+}
+
+// yamaVendorFiles reads the value set under /usr/lib/sysctl.d or /lib/sysctl.d, or -1.
+func yamaVendorFiles() int {
 	var files []string
 	for _, g := range []string{"/usr/lib/sysctl.d/*.conf", "/lib/sysctl.d/*.conf"} {
 		if m, err := filepath.Glob(g); err == nil {
@@ -2329,10 +2347,7 @@ func collectKallsyms() (map[string]bool, []string) {
 
 // collectAtJobs scans the at(1) spool for jobs carrying suspicious content.
 func collectAtJobs() []StartupScript {
-	var dirs []string
-	for _, d := range []string{"/var/spool/cron/atjobs", "/var/spool/at", "/var/spool/atjobs"} {
-		dirs = append(dirs, d)
-	}
+	dirs := []string{"/var/spool/cron/atjobs", "/var/spool/at", "/var/spool/atjobs"}
 	var out []StartupScript
 	for _, d := range dirs {
 		entries, err := os.ReadDir(d)
@@ -2869,7 +2884,7 @@ func collectSuspiciousFiles() []FileEntry {
 			execable := mode.Perm()&0o111 != 0
 			caps := fileCaps(path)
 			tool := fileToolMarker(path, info.Size())
-			if !suid && !(hidden && execable) && caps == "" && tool == "" {
+			if !suid && (!hidden || !execable) && caps == "" && tool == "" {
 				return
 			}
 			fe := FileEntry{Path: path, Mode: octalMode(mode), SUID: suid, Hidden: hidden, Caps: caps, Tool: tool}

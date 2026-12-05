@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -210,7 +211,7 @@ func run(c cfg) error {
 				fmt.Printf("  ! %-22s %-8s plant failed: %v\n", t.ID, v, err)
 				// A plant can fail halfway — after it saved an original, after mkdir —
 				// so clean regardless. Restoring what was never replaced is a no-op.
-				r.sh(tech(t.ID, "clean", v))
+				clean(r, tech, t.ID, v)
 				continue
 			}
 			fs, err := scan()
@@ -227,7 +228,7 @@ func run(c cfg) error {
 				mark = "ok"
 			}
 			fmt.Printf("  %-4s %-22s %-8s expect=%-28s found=%v\n", mark, t.ID, v, t.Expect, ruleIDs(newF))
-			r.sh(tech(t.ID, "clean", v))
+			clean(r, tech, t.ID, v)
 		}
 	}
 
@@ -302,7 +303,7 @@ func runScenes(c cfg, scenes []scene, techs []technique, meta map[string]rules.R
 					// detection, and that number would go straight into the dataset.
 					fmt.Printf("  ! scene %s: %s plant failed: %v\n", sc.ID, id, err)
 					failedPlants++
-					r.sh(tech(id, "clean", v))
+					clean(r, tech, id, v)
 					continue
 				}
 				planted = append(planted, id)
@@ -324,7 +325,7 @@ func runScenes(c cfg, scenes []scene, techs []technique, meta map[string]rules.R
 			fmt.Printf("  scene %-22s %-8s %d findings across %d rules (%d techniques planted)\n",
 				sc.ID, v, len(newF), distinctRules(newF), len(planted))
 			for i := len(planted) - 1; i >= 0; i-- {
-				r.sh(tech(planted[i], "clean", v))
+				clean(r, tech, planted[i], v)
 			}
 		}
 	}
@@ -451,7 +452,15 @@ func report(techs []technique, variants []string, cov map[covKey]bool, dataset, 
 	return hit + benignHit, total + benignTotal
 }
 
-func writeDataset(path string, dataset []example, appendMode bool) error {
+// clean restores what a technique planted. A failure leaves the plant on the target,
+// where it would be counted against every later scenario, so it must be visible.
+func clean(r runner, tech func(id, act, v string) string, id, v string) {
+	if _, err := r.sh(tech(id, "clean", v)); err != nil {
+		fmt.Printf("  ! %-22s %-8s clean failed, later results may include this plant: %v\n", id, v, err)
+	}
+}
+
+func writeDataset(path string, dataset []example, appendMode bool) (err error) {
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if appendMode {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
@@ -460,7 +469,7 @@ func writeDataset(path string, dataset []example, appendMode bool) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	enc := json.NewEncoder(f)
 	for _, e := range dataset {
 		if err := enc.Encode(e); err != nil {
@@ -593,7 +602,9 @@ func (d *dockerRunner) put(local, remote string, exe bool) error {
 }
 func (d *dockerRunner) teardown() {
 	if !d.keep {
-		docker(nil, "rm", "-f", d.name)
+		if err := docker(nil, "rm", "-f", d.name); err != nil {
+			fmt.Printf("  ! could not remove container %s: %v\n", d.name, err)
+		}
 	}
 }
 
@@ -637,7 +648,9 @@ func (s *sshRunner) put(local, remote string, exe bool) error {
 }
 func (s *sshRunner) teardown() {
 	if !s.keep {
-		s.sh("rm -rf " + s.labDir)
+		if _, err := s.sh("rm -rf " + s.labDir); err != nil {
+			fmt.Printf("  ! could not remove %s on the target: %v\n", s.labDir, err)
+		}
 	}
 	s.client.Close()
 }

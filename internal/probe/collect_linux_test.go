@@ -490,3 +490,23 @@ func TestCollectSuspiciousFilesSkipsContainerdMountScratch(t *testing.T) {
 		t.Error("a genuine SUID binary outside containerd-mount was not reported")
 	}
 }
+
+func TestYamaDefault(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured int
+		osRelease  string
+		want       int
+	}{
+		{"stock debian ships no file", -1, "NAME=\"Debian GNU/Linux\"\nID=debian\n", 0},
+		{"debian with a vendor file", 1, "ID=debian\n", 1},
+		{"ubuntu is only like debian", -1, "ID=ubuntu\nID_LIKE=debian\n", -1},
+		{"quoted id", -1, "ID=\"debian\"\n", 0},
+		{"unknown distro", -1, "ID=alpine\n", -1},
+	}
+	for _, c := range cases {
+		if got := yamaDefault(c.configured, c.osRelease); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}

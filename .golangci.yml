@@ -1,0 +1,11 @@
+version: "2"
+linters:
+  exclusions:
+    # Close on a read side, Remove of a temporary file and writes to a terminal or an
+    # HTTP response have nothing useful to do with an error. Writes that must reach
+    # disk check Close themselves.
+    presets:
+      - std-error-handling
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

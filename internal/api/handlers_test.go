@@ -78,14 +78,14 @@ func TestGetHost(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "db-01", "primary_ip": "10.0.0.6"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	w = do(a, http.MethodGet, "/api/v1/hosts/"+h.ID, tokens[store.RoleViewer], nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("get host = %d", w.Code)
 	}
 	var got store.Host
-	json.Unmarshal(w.Body.Bytes(), &got)
+	mustDecode(t, w, &got)
 	if got.Hostname != "db-01" {
 		t.Errorf("hostname = %q, want db-01", got.Hostname)
 	}
@@ -110,7 +110,7 @@ func TestListHosts(t *testing.T) {
 		t.Fatalf("list hosts = %d", w.Code)
 	}
 	var hosts []store.Host
-	json.Unmarshal(w.Body.Bytes(), &hosts)
+	mustDecode(t, w, &hosts)
 	if len(hosts) < 3 {
 		t.Errorf("got %d hosts, want ≥3", len(hosts))
 	}
@@ -121,7 +121,7 @@ func TestDeleteHost(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "temp", "primary_ip": "10.1.1.1"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	w = do(a, http.MethodDelete, "/api/v1/hosts/"+h.ID, tokens[store.RoleOperator], nil)
 	if w.Code != http.StatusNoContent {
@@ -138,7 +138,7 @@ func TestViewerCannotDeleteHost(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "keep", "primary_ip": "10.1.1.2"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	w = do(a, http.MethodDelete, "/api/v1/hosts/"+h.ID, tokens[store.RoleViewer], nil)
 	if w.Code != http.StatusForbidden {
@@ -166,7 +166,7 @@ func TestListObservationsFilterBySeverity(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "h1", "primary_ip": "10.0.1.1"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	seedObs(t, a.Store, h.ID, "rule-critical", "critical")
 	seedObs(t, a.Store, h.ID, "rule-low", "low")
@@ -177,7 +177,7 @@ func TestListObservationsFilterBySeverity(t *testing.T) {
 		t.Fatalf("list obs by host = %d", w.Code)
 	}
 	var obs []store.Observation
-	json.Unmarshal(w.Body.Bytes(), &obs)
+	mustDecode(t, w, &obs)
 	if len(obs) != 2 {
 		t.Errorf("got %d obs for host, want 2", len(obs))
 	}
@@ -185,7 +185,7 @@ func TestListObservationsFilterBySeverity(t *testing.T) {
 	// filter by severity
 	w = do(a, http.MethodGet, "/api/v1/observations?host="+h.ID+"&severity=critical",
 		tokens[store.RoleViewer], nil)
-	json.Unmarshal(w.Body.Bytes(), &obs)
+	mustDecode(t, w, &obs)
 	if len(obs) != 1 || obs[0].RuleID != "rule-critical" {
 		t.Errorf("severity filter: got %d obs", len(obs))
 	}
@@ -196,7 +196,7 @@ func TestPatchObservationTriage(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "triage-host", "primary_ip": "10.0.2.1"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	o := seedObs(t, a.Store, h.ID, "suspicious-port-listener", "high")
 
@@ -231,7 +231,7 @@ func TestBulkObservationsTriage(t *testing.T) {
 	w := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "bulk-host", "primary_ip": "10.0.3.1"})
 	var h store.Host
-	json.Unmarshal(w.Body.Bytes(), &h)
+	mustDecode(t, w, &h)
 
 	o1 := seedObs(t, a.Store, h.ID, "rule-a", "high")
 	o2 := seedObs(t, a.Store, h.ID, "rule-b", "medium")
@@ -248,7 +248,7 @@ func TestBulkObservationsTriage(t *testing.T) {
 		t.Fatalf("bulk = %d; body=%s", w.Code, w.Body.String())
 	}
 	var result map[string]int
-	json.Unmarshal(w.Body.Bytes(), &result)
+	mustDecode(t, w, &result)
 	if result["updated"] != 3 {
 		t.Errorf("bulk updated = %d, want 3", result["updated"])
 	}
@@ -290,7 +290,7 @@ func TestCreateAndListRule(t *testing.T) {
 		t.Fatalf("create rule = %d; body=%s", w.Code, w.Body.String())
 	}
 	var rec store.RuleRecord
-	json.Unmarshal(w.Body.Bytes(), &rec)
+	mustDecode(t, w, &rec)
 	if rec.ID != "test-loader" {
 		t.Errorf("rule id = %q", rec.ID)
 	}
@@ -301,7 +301,7 @@ func TestCreateAndListRule(t *testing.T) {
 		t.Fatalf("list rules = %d", w.Code)
 	}
 	var rules []store.RuleRecord
-	json.Unmarshal(w.Body.Bytes(), &rules)
+	mustDecode(t, w, &rules)
 	found := false
 	for _, r := range rules {
 		if r.ID == "test-loader" {
@@ -349,7 +349,7 @@ func TestPatchAndDeleteRule(t *testing.T) {
 	// verify gone
 	w = do(a, http.MethodGet, "/api/v1/rules", tokens[store.RoleViewer], nil)
 	var rs []store.RuleRecord
-	json.Unmarshal(w.Body.Bytes(), &rs)
+	mustDecode(t, w, &rs)
 	for _, r := range rs {
 		if r.ID == "test-loader" {
 			t.Error("rule still present after delete")
@@ -374,7 +374,7 @@ func TestCreateAndListSchedule(t *testing.T) {
 	wh := do(a, http.MethodPost, "/api/v1/hosts", tokens[store.RoleOperator],
 		map[string]string{"hostname": "sched-host", "primary_ip": "10.0.5.1"})
 	var h store.Host
-	json.Unmarshal(wh.Body.Bytes(), &h)
+	mustDecode(t, wh, &h)
 
 	body := map[string]any{"name": "nightly", "host_id": h.ID, "interval_s": 3600, "enabled": true}
 	w := do(a, http.MethodPost, "/api/v1/schedules", tokens[store.RoleOperator], body)
@@ -382,7 +382,7 @@ func TestCreateAndListSchedule(t *testing.T) {
 		t.Fatalf("create schedule = %d; body=%s", w.Code, w.Body.String())
 	}
 	var sc store.Schedule
-	json.Unmarshal(w.Body.Bytes(), &sc)
+	mustDecode(t, w, &sc)
 	if sc.ID == "" {
 		t.Error("schedule id not assigned")
 	}
@@ -412,4 +412,11 @@ func doReq(a *API, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	a.Routes().ServeHTTP(w, r)
 	return w
+}
+
+func mustDecode(t *testing.T, w *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
 }

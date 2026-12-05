@@ -30,7 +30,9 @@ func TestIsolateLoadsItsRulesetInOneTransaction(t *testing.T) {
 	c := exec.Command("/bin/sh", "-c", wrapped)
 	c.Stdin = stdin
 	sudo := "#!/bin/sh\n[ \"$1\" = \"-S\" ] && shift\n[ \"$1\" = \"-p\" ] && shift 2\ncat >/dev/null\nexec \"$@\"\n"
-	os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o755)
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	c.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 	out, err := c.CombinedOutput()
 	if err != nil {

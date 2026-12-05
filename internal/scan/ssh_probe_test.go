@@ -106,7 +106,7 @@ func TestRemoteProbeLockSerializesAttempts(t *testing.T) {
 	if err := firstCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer firstCmd.Process.Kill()
+	defer func() { _ = firstCmd.Process.Kill() }()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		if _, err := os.Stat(started); err == nil {
@@ -121,7 +121,7 @@ func TestRemoteProbeLockSerializesAttempts(t *testing.T) {
 	if err := secondCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer secondCmd.Process.Kill()
+	defer func() { _ = secondCmd.Process.Kill() }()
 	time.Sleep(100 * time.Millisecond)
 	if _, err := os.Stat(second); !os.IsNotExist(err) {
 		t.Fatal("second probe started while first holds lock")

@@ -23,7 +23,11 @@ RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /out/bladedr
     CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-X main.version=${VERSION}" -o /out/bladedr-sensor.linux-arm64 ./cmd/bladedr-sensor
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN adduser -D -u 10001 bladedr && mkdir -p /etc/bladedr/policies && chown -R bladedr:bladedr /etc/bladedr
+# The base image lags its own package repository by weeks, security fixes included, so
+# installed packages are upgraded at build time. This is the one input the digest does
+# not pin; the release SBOM and image record what was actually shipped.
+RUN apk upgrade --no-cache && \
+    adduser -D -u 10001 bladedr && mkdir -p /etc/bladedr/policies && chown -R bladedr:bladedr /etc/bladedr
 COPY --from=build /out/ /usr/local/bin/
 USER bladedr
 ENV BLADEDR_ADDR=:8080 \

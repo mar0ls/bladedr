@@ -99,6 +99,8 @@ func (w *Worker) loop(ctx context.Context, workerID string) {
 	}
 }
 
+// RunOne delivers at most one queued export; a deterministic hook for tests and
+// operational tools. It reports whether a delivery was claimed.
 func (w *Worker) RunOne(ctx context.Context) (bool, error) {
 	w.defaults()
 	return w.runOne(ctx, w.WorkerID+"/manual")
