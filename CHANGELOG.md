@@ -5,6 +5,23 @@ versions follow [SemVer](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/live-host.sh` and the `live-host` workflow run the product end to end on
+  fresh amd64 and arm64 runners: a root scan, sensor deploy with real Tetragon to a
+  host recorded with the wrong architecture, approved response actions, sensor removal,
+  and a scheduled scan of a 20-container fleet under full CPU load.
+- Tests that run the SSH transport's remote scripts in a real shell over a real SSH
+  session (probe upload and cache, host-key pinning, sensor deploy and teardown, an
+  approved `kill_process`, a concurrent fleet scan), and store contract cases for
+  export deliveries, users, sessions, sensor tokens, audit paging, schedules,
+  collections, scans and leases on both backends.
+
+### Fixed
+
+- The in-memory store could skip an audit event when paging through events that share
+  a timestamp. Postgres was not affected.
+
 ## [0.9.10] - 2026-12-05
 
 Fixes response actions and the sensor on accounts that reach root through passwordless
