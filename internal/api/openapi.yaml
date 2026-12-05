@@ -63,7 +63,7 @@ paths:
   /api/v1/hosts/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get: {operationId: getHost, responses: {'200': {description: Host, content: {application/json: {schema: {$ref: '#/components/schemas/Host'}}}}, '404': {$ref: '#/components/responses/Error'}}}
-    patch: {operationId: updateHost, requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Host updated}}}
+    patch: {operationId: updateHost, description: 'Body fields: hostname, mode, tags, ssh_port and credential_id (administrators only). Unknown fields are rejected.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'200': {description: Host updated}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}}}
     delete: {operationId: deleteHost, responses: {'204': {description: Host deleted}}}
   /api/v1/hosts/{id}/scans:
     parameters: [{$ref: '#/components/parameters/Id'}]

@@ -242,6 +242,15 @@ bladectl hosts add --hostname web-01 --ip 10.0.0.5 \
   --credential <credential-id> --arch amd64
 \end{lstlisting}
 
+Attaching a stored credential through the API requires an administrator. To rotate
+a secret, create the new credential and repoint the host:
+
+\begin{lstlisting}[language=bash]
+curl -fsS -H "$AUTH" -H 'content-type: application/json' \
+  -X PATCH "$BLADEDR_SERVER_URL/api/v1/hosts/<host-id>" \
+  -d '{"credential_id":"<new-credential-id>"}'
+\end{lstlisting}
+
 The host's SSH key is pinned on the first connection. Make the first scan over a
 network path you trust.
 
@@ -558,7 +567,7 @@ Role & May \\
 \midrule
 \endhead
 viewer & Read, and manage the own password and MFA. \\
-operator & Also triage, scan, manage rules, hosts and sensors. \\
+operator & Also triage, scan, manage rules, hosts and sensors. May enter a new secret for a host, but not attach a stored credential through the API. \\
 admin & Everything, including users, credentials, response decisions, export targets, retention, audit and risk exports. \\
 \bottomrule
 \end{longtable}
@@ -604,8 +613,18 @@ A backup is the database dump \emph{and} the node key.
 docker compose exec -T db pg_dump -U bladedr bladedr > bladedr-$(date +%F).sql
 \end{lstlisting}
 
-Restore the dump into an empty ParadeDB instance and start the server with the
-same node key.
+To restore, start only the database of an empty stack, load the dump, then start
+the server with the same node key in \code{.env}:
+
+\begin{lstlisting}[language=bash]
+docker compose up -d --wait db
+docker compose exec -T db psql -U bladedr -d bladedr -q < bladedr-<date>.sql
+docker compose up -d server
+\end{lstlisting}
+
+ParadeDB creates a few schemas itself, so \code{psql} reports
+\code{schema "paradedb" already exists} and the same for \code{tiger} and
+\code{topology}. Those three errors are expected; any other error is not.
 
 \section{Upgrading}
 

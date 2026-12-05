@@ -492,8 +492,9 @@ curl -H "$AUTH" -X POST :8080/api/v1/me/password \
 ```
 
 Roles: admin (everything + users/credentials/response decisions), operator (read +
-triage/scan/rules/sensor), viewer (read-only). Only admins create users and assign
-roles. eBPF sensors authenticate machine-to-machine with a per-host token minted at
+triage/scan/rules/sensor), viewer (read-only). Only admins create users, assign
+roles and attach a stored credential to a host through the API; an operator adding a
+host in the console supplies the secret with it. eBPF sensors authenticate machine-to-machine with a per-host token minted at
 `/api/v1/hosts/{id}/sensor-tokens` — the server keeps only the digest, so the table is
 useless to anyone who reads it. Security events (logins, user/role changes, sensor
 deploys, RBAC denials, blocked self-approvals) go to an audit log — `GET

@@ -346,9 +346,19 @@ docker compose exec -T db pg_dump -U bladedr bladedr > bladedr-$(date +%F).sql
 pg_dump "$BLADEDR_DATABASE_URL" > bladedr-$(date +%F).sql
 ```
 
-To restore, load the dump into a fresh ParadeDB instance and start the server with the
-same node key; startup migrations reconcile the schema. Keep dumps outside the
-repository — they contain host inventory and (sealed) credentials.
+To restore, start only the database of an empty stack, load the dump, then start the
+server with the same node key; startup migrations reconcile the schema:
+
+```sh
+docker compose up -d --wait db
+docker compose exec -T db psql -U bladedr -d bladedr -q < bladedr-<date>.sql
+docker compose up -d server
+```
+
+ParadeDB creates the `paradedb`, `tiger` and `topology` schemas itself, so `psql`
+reports that each "already exists". Those three errors are expected; any other is not.
+Keep dumps outside the repository — they contain host inventory and (sealed)
+credentials.
 
 ## Upgrades
 

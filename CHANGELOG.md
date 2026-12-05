@@ -3,6 +3,21 @@
 Notable changes. Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Security
+
+- An operator could add a host at any address with a stored credential's id, and the
+  next scan sent that secret there. Attaching a stored credential through the API now
+  requires an administrator.
+- Responses carry `X-Content-Type-Options`, `X-Frame-Options`,
+  `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy`.
+
+### Fixed
+
+- `PATCH /api/v1/hosts/{id}` answered 200 and changed nothing for `credential_id`
+  and `ssh_port`. Both are now applied, and unknown fields are rejected with 400.
+
 ## [0.9.8] - 2026-12-04
 
 Fixes the risk queue and the redacted export from 0.9.7, adds an export of the
