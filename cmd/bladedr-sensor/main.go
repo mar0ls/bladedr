@@ -107,7 +107,7 @@ func eventSource(tetragonBin, policyDir, exportFile string) (io.Reader, func(), 
 		return nil, func() {}, fmt.Errorf("start tetragon (%s): %w", tetragonBin, err)
 	}
 	fmt.Fprintf(os.Stderr, "bladedr-sensor: tetragon pid %d, policies from %s\n", cmd.Process.Pid, policyDir)
-	return stdout, func() { cmd.Process.Kill(); cmd.Wait() }, nil
+	return stdout, func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }, nil
 }
 
 // follow turns a file into a tail -f style reader: read to EOF, then poll for more.

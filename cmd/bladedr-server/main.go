@@ -62,7 +62,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Printf("BLADEDR_NODE_KEY=%s   # private (node) — keep secret\npublic_key=%s   # seals credentials\n", priv, pub)
+		// Comments on their own lines: systemd's EnvironmentFile keeps a trailing
+		// "# …" as part of the value, so the key line must be safe to paste whole.
+		fmt.Printf("# private node key: keep it secret and back it up apart from the database\nBLADEDR_NODE_KEY=%s\n# public key: seals credentials\npublic_key=%s\n", priv, pub)
 		return
 	}
 
@@ -150,6 +152,7 @@ func main() {
 		RiskAugment:    envBool("BLADEDR_RISK_AUGMENT"),
 		SecureCookies:  secureCookies,
 		TrustedProxies: trustedProxies(),
+		TrustedOrigins: trustedOrigins(),
 		Policies:       loadPolicyMeta()}
 	srv := newHTTPServer(addr, a.Routes())
 	if tlsOn {
@@ -253,15 +256,15 @@ func transportFactory(ctx context.Context, st store.Store, crypto *secrets.Crypt
 		if err != nil {
 			return nil, err
 		}
+		if len(probeBins) == 0 {
+			return nil, fmt.Errorf("no probe binary configured (set BLADEDR_PROBE_LINUX_AMD64 and BLADEDR_PROBE_LINUX_ARM64)")
+		}
 		arch := h.Arch
 		if arch == "" {
-			arch = "amd64" // unknown until first scan; default and refine afterwards
+			arch = "amd64" // only a fallback: the transport asks the host for its arch
 		}
-		bin := probeBins[arch]
-		if bin == nil {
-			return nil, fmt.Errorf("no probe binary configured for arch %q (set BLADEDR_PROBE_LINUX_%s)", arch, strings.ToUpper(arch))
-		}
-		t := scan.NewSSHTransport(h.Hostname, net.JoinHostPort(h.PrimaryIP, strconv.Itoa(h.SSHPort)), cred.Username, auth, bin)
+		t := scan.NewSSHTransport(h.Hostname, net.JoinHostPort(h.PrimaryIP, strconv.Itoa(h.SSHPort)), cred.Username, auth, probeBins[arch])
+		t.ProbeBinaries = probeBins
 		t.SudoPassword = sudoPasswordFor(crypto, cred, secret)
 		t.ExpectedHostKey = h.SSHHostKey
 		t.OnLearnHostKey = func(key string) { // TOFU: pin on first contact
@@ -359,8 +362,10 @@ func openStore(ctx context.Context) store.Store {
 }
 
 func openCrypto() *secrets.Crypto {
-	if k := os.Getenv("BLADEDR_NODE_KEY"); k != "" {
-		c, err := secrets.FromNodeKey(k)
+	// Only the first word is the key: older -keygen output put a comment after it on
+	// the same line, and systemd's EnvironmentFile keeps such a comment in the value.
+	if k := strings.Fields(os.Getenv("BLADEDR_NODE_KEY")); len(k) > 0 {
+		c, err := secrets.FromNodeKey(k[0])
 		if err != nil {
 			log.Fatalf("BLADEDR_NODE_KEY: %v", err)
 		}
@@ -502,6 +507,7 @@ func sensorTransportFactory(ctx context.Context, st store.Store, crypto *secrets
 			arch = "amd64"
 		}
 		t := scan.NewSSHTransport(h.Hostname, net.JoinHostPort(h.PrimaryIP, strconv.Itoa(h.SSHPort)), cred.Username, auth, probeBins[arch])
+		t.ProbeBinaries = probeBins
 		t.ExpectedHostKey = h.SSHHostKey
 		// Narrow setter: see the matching comment in transportFactory.
 		t.OnLearnHostKey = func(key string) { _ = st.SetHostSSHHostKey(ctx, h.ID, key) }
@@ -629,6 +635,23 @@ func trustedProxies() []*net.IPNet {
 			log.Fatalf("BLADEDR_TRUSTED_PROXY_CIDRS: invalid CIDR %q: %v", value, err)
 		}
 		out = append(out, network)
+	}
+	return out
+}
+
+// trustedOrigins reads BLADEDR_TRUSTED_ORIGINS and refuses to start on a value that
+// would silently trust nothing.
+func trustedOrigins() []string {
+	var out []string
+	check := http.NewCrossOriginProtection()
+	for _, origin := range strings.Split(os.Getenv("BLADEDR_TRUSTED_ORIGINS"), ",") {
+		if origin = strings.TrimSpace(origin); origin == "" {
+			continue
+		}
+		if err := check.AddTrustedOrigin(origin); err != nil {
+			log.Fatalf("BLADEDR_TRUSTED_ORIGINS: %v", err)
+		}
+		out = append(out, origin)
 	}
 	return out
 }

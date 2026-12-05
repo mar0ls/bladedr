@@ -4,7 +4,7 @@
 <details class="panel"{{if not .Rows}} open{{end}}>
   <summary>New schedule</summary>
   <div class="card">
-    <!-- CSRF protected by the SameSite=Lax session cookie; Go html/template, not Django. -->
+    <!-- CSRF: cross-origin POSTs are refused server-side (crossOriginProtection); Go html/template, not Django. -->
     <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
     <form method="post" action="/ui/schedules" class="toolbar" style="gap:.6rem">
       <input name="name" placeholder="name (e.g. nightly)">

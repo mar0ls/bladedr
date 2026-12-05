@@ -188,7 +188,7 @@ func (a *API) registerUI(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		// static embedded asset, not user-controlled data
 		// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
-		w.Write(uiLogo)
+		_, _ = w.Write(uiLogo)
 	})
 	// /favicon.ico is what a browser asks for on its own when a page names no icon (or
 	// before it has parsed one); it accepts PNG bytes there.
@@ -198,7 +198,7 @@ func (a *API) registerUI(mux *http.ServeMux) {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 			// static embedded asset, not user-controlled data
 			// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
-			w.Write(uiFavicon)
+			_, _ = w.Write(uiFavicon)
 		})
 	}
 	mux.HandleFunc("GET /ui/users", a.uiUsers)
@@ -579,10 +579,8 @@ func (a *API) uiAddHost(w http.ResponseWriter, r *http.Request) {
 	if p, err := strconv.Atoi(strings.TrimSpace(r.FormValue("ssh_port"))); err == nil && p > 0 {
 		port = p
 	}
+	// Empty is fine: the scanner asks the host and records what it reports.
 	arch := strings.TrimSpace(r.FormValue("arch"))
-	if arch == "" {
-		arch = "amd64"
-	}
 	sealed, err := a.Crypto.Seal([]byte(secret))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -905,7 +903,14 @@ func evidenceString(ev map[string]any) string {
 	for k := range ev {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	// A sensor finding's target leads: it is what the hit was about, and the cut below
+	// must not take it.
+	sort.Slice(keys, func(i, j int) bool {
+		if (keys[i] == "target") != (keys[j] == "target") {
+			return keys[i] == "target"
+		}
+		return keys[i] < keys[j]
+	})
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		parts = append(parts, fmt.Sprintf("%s=%v", k, ev[k]))

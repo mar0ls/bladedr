@@ -4,7 +4,7 @@
 <details class="panel">
   <summary>Add host</summary>
   <div class="card">
-    <!-- CSRF protected by the SameSite=Lax session cookie (cross-site POSTs omit it); Go html/template, not Django. -->
+    <!-- CSRF: cross-origin POSTs are refused server-side (crossOriginProtection); Go html/template, not Django. -->
     <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
     <form method="post" action="/ui/hosts" class="toolbar" style="gap:.6rem">
       <input name="primary_ip" placeholder="IP address" required>
@@ -15,7 +15,7 @@
         <option value="password">password</option>
         <option value="ssh_key">ssh private key</option>
       </select>
-      <select name="arch"><option value="amd64">amd64</option><option value="arm64">arm64</option></select>
+      <select name="arch" title="architecture"><option value="">arch: detect</option><option value="amd64">amd64</option><option value="arm64">arm64</option></select>
       <select name="mode" title="scan mode">
         <option value="scan_only">scan_only</option>
         <option value="scan_plus_sensor">scan_plus_sensor (eBPF)</option>

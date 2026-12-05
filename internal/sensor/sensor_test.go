@@ -33,9 +33,15 @@ spec:
 
 func TestLoadPolicyMeta(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "docker.yml"), []byte(dockerPolicy), 0o644)
-	os.WriteFile(filepath.Join(dir, "ptrace.yaml"), []byte(barePolicy), 0o644)
-	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ignore me"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "docker.yml"), []byte(dockerPolicy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ptrace.yaml"), []byte(barePolicy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ignore me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	meta, err := LoadPolicyMeta(dir)
 	if err != nil {

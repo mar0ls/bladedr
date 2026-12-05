@@ -2,7 +2,7 @@
 
 How to run the control plane for real. The [README](../README.md) covers what the
 pieces are; this is about wiring them up. The [user manual](user-manual.pdf)
-covers day-to-day use. Current release: **0.9.9**.
+covers day-to-day use. Current release: **0.9.10**.
 
 - [Layout](#layout)
 - [Requirements](#requirements)
@@ -69,15 +69,17 @@ compiled in. You need no checkout of this repository.
 ```sh
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.10/docs/compose.example.yml
 ```
 
 **2. Create `.env`**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.9 -keygen
-# BLADEDR_NODE_KEY=…   # private (node) — keep secret
-# public_key=…         # seals credentials
+docker run --rm mar0ls/bladedr:0.9.10 -keygen
+# # private node key: keep it secret and back it up apart from the database
+# BLADEDR_NODE_KEY=…
+# # public key: seals credentials
+# public_key=…
 
 cat > .env <<EOF
 BLADEDR_NODE_KEY=<the private key printed above>
@@ -90,7 +92,7 @@ chmod 600 .env
 ```
 
 Prefer a template? [`.env.example`](.env.example) lists every setting with how to fill it
-in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/.env.example`),
+in (`curl -fsSLo .env https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.10/docs/.env.example`),
 and covers both compose files.
 
 Back up `BLADEDR_NODE_KEY` somewhere other than this machine **now**. It is the only
@@ -199,7 +201,7 @@ docker compose up -d --wait db
 **2. Binaries**
 
 ```sh
-V=v0.9.9; ARCH=amd64     # or arm64 — the control plane's own architecture
+V=v0.9.10; ARCH=amd64     # or arm64 — the control plane's own architecture
 base=https://github.com/mar0ls/bladedr/releases/download/$V
 cd "$(mktemp -d)"
 for f in bladedr-server.linux-$ARCH bladectl.linux-$ARCH \
@@ -216,13 +218,16 @@ sudo install -m 0755 bladedr-probe.linux-* bladedr-sensor.linux-* /usr/local/lib
 sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin bladedr
 ```
 
-Keep both probe architectures even if the control plane is amd64: the server uploads
-the one matching each target.
+Keep both probe architectures even if the control plane is amd64: the server asks each
+target for its architecture (`uname -m`) and uploads the matching probe.
 
 **3. Configuration** — `/etc/bladedr/server.env`, mode 0600, owned by root:
 
+systemd keeps a `# …` after a value as part of it, so comments go on their own lines.
+
 ```sh
-BLADEDR_DATABASE_URL=postgres://bladedr:<password>@<db-host>:5432/bladedr   # 127.0.0.1 for the file above
+# <db-host> is 127.0.0.1 for the database file above.
+BLADEDR_DATABASE_URL=postgres://bladedr:<password>@<db-host>:5432/bladedr
 BLADEDR_NODE_KEY=<from: bladedr-server -keygen>
 # Without these, SSH scans fail with "no probe binary configured for arch …".
 BLADEDR_PROBE_LINUX_AMD64=/usr/local/lib/bladedr/bladedr-probe.linux-amd64
@@ -296,7 +301,7 @@ journalctl -u bladedr-server | grep -E 'listening|GENERATED password'
 
    then create the credential through the API (`POST /api/v1/credentials`, as in the
    README's [Credentials and SSH](../README.md#credentials-and-ssh)) and the host with
-   `bladectl hosts add --ip 10.0.0.5 --credential <id> --arch amd64`. Use a dedicated,
+   `bladectl hosts add --ip 10.0.0.5 --credential <id>`. Use a dedicated,
    least-privilege scan account; give it sudo only if you want full `/proc` visibility.
    The SSH host key is pinned on the first connection, so make that first scan over a
    network path you trust. A scan fails with `host key mismatch` if the key changes;
@@ -316,7 +321,7 @@ and forgets every credential on restart.
 
 ```sh
 bladedr-server -keygen                       # binary
-docker run --rm mar0ls/bladedr:0.9.9 -keygen # image
+docker run --rm mar0ls/bladedr:0.9.10 -keygen # image
 ```
 
 Sensor tokens need no such care: they're per-host, the server stores only digests, and
@@ -360,6 +365,12 @@ bladedr.example {
 
 with `BLADEDR_SECURE_COOKIES=1` and `BLADEDR_TRUSTED_PROXY_CIDRS=172.16.0.0/12` (the
 Docker bridge networks Caddy's connections arrive from) in the server's environment.
+
+The server refuses changes a browser sends from another origin. A proxy must therefore
+pass the original `Host` header through (Caddy does; nginx needs
+`proxy_set_header Host $host;`). If it cannot, list the console's public address in
+`BLADEDR_TRUSTED_ORIGINS`, for example `https://bladedr.example`. Scripts, `bladectl`
+and sensors send no origin headers and are not affected.
 
 ## Health and metrics
 

@@ -18,11 +18,12 @@ type tetragonEvent struct {
 }
 
 type kprobeEvent struct {
-	Process      *procInfo `json:"process"`
-	Parent       *procInfo `json:"parent"`
-	FunctionName string    `json:"function_name"`
-	PolicyName   string    `json:"policy_name"`
-	Action       string    `json:"action"`
+	Process      *procInfo                    `json:"process"`
+	Parent       *procInfo                    `json:"parent"`
+	FunctionName string                       `json:"function_name"`
+	PolicyName   string                       `json:"policy_name"`
+	Action       string                       `json:"action"`
+	Args         []map[string]json.RawMessage `json:"args"`
 }
 
 type procInfo struct {
@@ -39,6 +40,10 @@ type Event struct {
 	Time       string
 	Process    *procInfo
 	Parent     *procInfo
+	// Args are the values the policy captured, in its order; Target is the first of
+	// them that names a file or a remote endpoint, empty if none does.
+	Args   []any
+	Target string
 }
 
 // ParseEvent decodes one Tetragon JSON export line, returning the policy hit and
@@ -63,7 +68,10 @@ func ParseEvent(line []byte) (*Event, bool) {
 	if k == nil || k.PolicyName == "" {
 		return nil, false
 	}
+	args, target := parseArgs(k.Args)
 	return &Event{
+		Args:       args,
+		Target:     target,
 		PolicyName: k.PolicyName,
 		Function:   k.FunctionName,
 		Time:       te.Time,
@@ -74,8 +82,8 @@ func ParseEvent(line []byte) (*Event, bool) {
 
 // EventToObservation maps a policy hit to a bladedr observation, joining the policy
 // metadata (severity/MITRE/title/category) from the loaded bundle. A policy with no
-// metadata still maps (medium / runtime). Dedup is policy+binary, so repeated hits
-// of the same binary collapse onto one observation (Count increments server-side).
+// metadata still maps (medium / runtime). Dedup is policy+binary+target, so repeated
+// hits collapse onto one observation (Count increments server-side).
 func EventToObservation(ev *Event, meta map[string]PolicyMeta, hostID string) *store.Observation {
 	m, ok := meta[ev.PolicyName]
 	if !ok {
@@ -98,6 +106,16 @@ func EventToObservation(ev *Event, meta map[string]PolicyMeta, hostID string) *s
 	if ev.Parent != nil {
 		ev_["parent"] = ev.Parent.Binary
 	}
+	// The target tells one hit from another: without it, a shell opening /etc/shadow
+	// and then running a file from /tmp left a single finding naming only the shell.
+	dedup := ev.PolicyName + "|" + binary
+	if ev.Target != "" {
+		ev_["target"] = ev.Target
+		dedup += "|" + ev.Target
+	}
+	if len(ev.Args) > 0 {
+		ev_["policy_args"] = ev.Args
+	}
 	return &store.Observation{
 		HostID:   hostID,
 		Source:   store.SourceEBPFSensor,
@@ -108,7 +126,7 @@ func EventToObservation(ev *Event, meta map[string]PolicyMeta, hostID string) *s
 		Score:    severityScore(m.Severity),
 		Mitre:    m.Mitre,
 		Evidence: ev_,
-		DedupKey: ev.PolicyName + "|" + binary,
+		DedupKey: dedup,
 		Status:   store.ObsOpen,
 	}
 }

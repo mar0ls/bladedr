@@ -85,7 +85,7 @@ const sessionTTL = 12 * time.Hour
 // sessionCookieValue creates or expires the authentication cookie.
 func (a *API) sessionCookieValue(tok string, exp time.Time) *http.Cookie {
 	// Secure is configured from TLS state or BLADEDR_SECURE_COOKIES. SameSite and
-	// HttpOnly apply to every deployment.
+	// HttpOnly apply to every deployment; crossOriginProtection backs SameSite up.
 	// nosemgrep: go.lang.security.audit.net.cookie-missing-secure.cookie-missing-secure
 	c := &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: a.SecureCookies}
 	if tok == "" {

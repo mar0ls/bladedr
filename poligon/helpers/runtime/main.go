@@ -26,10 +26,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -154,15 +156,22 @@ func nextInt(args []string, i *int) int {
 	return 0
 }
 
+// held keeps accepted connections referenced for the life of the helper.
+var (
+	heldMu sync.Mutex
+	held   []net.Conn
+)
+
 // acceptLoop keeps accepting so a dialed connection stays ESTABLISHED.
 func acceptLoop(ln net.Listener) {
-	var held []net.Conn
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		held = append(held, c) // keep the server side open
+		heldMu.Lock()
+		held = append(held, c) // keep the server side open: an unreferenced conn is closed by the GC
+		heldMu.Unlock()
 	}
 }
 
@@ -189,11 +198,13 @@ func reExecFromMemfd() {
 	empty := bytePtr("")
 	argv := []*byte{bytePtr("bladedr-labhelper"), nil}
 	env := envPtrs()
-	syscall.Syscall6(unix.SYS_EXECVEAT, uintptr(fd),
+	_, _, errno := syscall.Syscall6(unix.SYS_EXECVEAT, uintptr(fd),
 		uintptr(unsafe.Pointer(empty)),
 		uintptr(unsafe.Pointer(&argv[0])),
 		uintptr(unsafe.Pointer(&env[0])),
 		uintptr(unix.AT_EMPTY_PATH), 0)
+	// Only reached when the exec failed: a successful one never returns.
+	fmt.Fprintln(os.Stderr, "execveat:", errno)
 }
 
 func bytePtr(s string) *byte { p, _ := syscall.BytePtrFromString(s); return p }

@@ -31,7 +31,12 @@ type SSHTransport struct {
 	ExpectedHostKey string
 	OnLearnHostKey  func(key string)
 	ProbeBinary     []byte // statically-linked probe for the target arch
-	Timeout         time.Duration
+	// ProbeBinaries, when set, holds a probe per architecture (amd64, arm64). RunProbe
+	// then asks the host for its architecture and runs the matching one, so a host
+	// recorded with the wrong arch, or none, still scans. ProbeBinary is the fallback
+	// when the host does not answer.
+	ProbeBinaries map[string][]byte
+	Timeout       time.Duration
 	// SudoPassword is the account's password when it authenticates with one; it lets a
 	// non-root account run the probe via `sudo -S`. Empty means try passwordless sudo.
 	SudoPassword string
@@ -133,6 +138,55 @@ func (t *SSHTransport) probeCached(client *ssh.Client, path, digest string) bool
 	return len(fields) > 0 && fields[0] == digest
 }
 
+// probeFor picks the probe for the host's architecture as `uname -m` reports it.
+func (t *SSHTransport) probeFor(client *ssh.Client) ([]byte, error) {
+	if len(t.ProbeBinaries) == 0 {
+		return t.ProbeBinary, nil
+	}
+	out, err := run(client, "uname -m", nil)
+	if err != nil {
+		if t.ProbeBinary == nil {
+			return nil, fmt.Errorf("detect host architecture: %w", err)
+		}
+		return t.ProbeBinary, nil
+	}
+	machine := strings.TrimSpace(string(out))
+	arch := GoArch(machine)
+	if bin := t.ProbeBinaries[arch]; bin != nil {
+		return bin, nil
+	}
+	if arch == "" {
+		return nil, fmt.Errorf("host architecture %q is not supported (amd64 and arm64 are)", machine)
+	}
+	return nil, fmt.Errorf("no probe binary configured for arch %q (set BLADEDR_PROBE_LINUX_%s)", arch, strings.ToUpper(arch))
+}
+
+// RemoteArch asks the host for its architecture and returns it as Go names it
+// (amd64, arm64), or "" when it is neither.
+func (t *SSHTransport) RemoteArch(ctx context.Context) (string, error) {
+	client, err := t.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	out, err := run(client, "uname -m", nil)
+	if err != nil {
+		return "", fmt.Errorf("uname -m: %w", err)
+	}
+	return GoArch(strings.TrimSpace(string(out))), nil
+}
+
+// GoArch maps a `uname -m` machine name to the Go architecture bladedr builds for.
+func GoArch(machine string) string {
+	switch machine {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	}
+	return ""
+}
+
 func (t *SSHTransport) RunProbe(ctx context.Context, bundle probe.RuleBundle, emitSnapshot bool) (probe.ScanResult, error) {
 	var res probe.ScanResult
 
@@ -167,11 +221,16 @@ func (t *SSHTransport) RunProbe(ctx context.Context, bundle probe.RuleBundle, em
 		}
 	}()
 
+	probeBin, err := t.probeFor(client)
+	if err != nil {
+		return res, err
+	}
+
 	// Probe caching: the probe binary is content-addressed (sha256) and kept at a
 	// stable path, so repeated scheduled scans skip the multi-MB upload entirely.
 	// The (small) rule bundle is uploaded per scan since it changes with the active
 	// rule set.
-	sum := sha256.Sum256(t.ProbeBinary)
+	sum := sha256.Sum256(probeBin)
 	digest := hex.EncodeToString(sum[:])
 	probePath := probeCacheDir + "/probe-" + digest[:12]
 	bundlePath := probeCacheDir + "/rules-" + randHex(8) + ".json"
@@ -188,7 +247,7 @@ func (t *SSHTransport) RunProbe(ctx context.Context, bundle probe.RuleBundle, em
 		// half-written probe and never clobber each other's staging file.
 		staging := probePath + ".tmp." + randHex(6)
 		install := "cat > " + staging + " && chmod 0700 " + staging + " && mv -f " + staging + " " + probePath
-		if _, err := run(client, install, bytes.NewReader(t.ProbeBinary)); err != nil {
+		if _, err := run(client, install, bytes.NewReader(probeBin)); err != nil {
 			_, _ = run(client, "rm -f "+staging, nil)
 			return res, fmt.Errorf("upload probe: %w", err)
 		}
@@ -461,7 +520,7 @@ func (t *SSHTransport) DeploySensor(ctx context.Context, sensorBin, policyTar []
 	}
 	sensorSum := sha256.Sum256(sensorBin)
 	policySum := sha256.Sum256(policyTar)
-	cmd, cmdStdin := wrapSudo(sudoPW, "sh /tmp/.bladedr/deploy.sh "+shellArg(serverURL)+" "+shellArg(hostID)+
+	cmd, cmdStdin := t.asRoot(sudoPW, "sh /tmp/.bladedr/deploy.sh "+shellArg(serverURL)+" "+shellArg(hostID)+
 		" "+shellArg(hex.EncodeToString(sensorSum[:]))+" "+shellArg(hex.EncodeToString(policySum[:])))
 	if out, err := run(client, cmd, cmdStdin); err != nil {
 		return fmt.Errorf("deploy: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -490,8 +549,14 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 pkill -f '[/]opt/bladedr/sensor' 2>/dev/null || true
 pkill -f '[/]tmp/.bladedr/sensor' 2>/dev/null || true
-echo "left=$(docker ps -q -f name=bladedr-tetragon | wc -l)"`
-	cmd, cmdStdin := wrapSudo(sudoPW, stop)
+# A docker that cannot be asked is not an empty one: without this an account lacking
+# the rights reported a clean teardown while Tetragon kept running.
+running=
+if command -v docker >/dev/null 2>&1; then
+  running=$(docker ps -q -f name=bladedr-tetragon) || { echo "cannot query docker" >&2; exit 1; }
+fi
+if [ -z "$running" ]; then echo "left=0"; else echo "left=1"; fi`
+	cmd, cmdStdin := t.asRoot(sudoPW, stop)
 	out, err := run(client, cmd, cmdStdin)
 	if err != nil {
 		return fmt.Errorf("stop sensor: %w (%s)", err, bytes.TrimSpace(out))
@@ -502,12 +567,12 @@ echo "left=$(docker ps -q -f name=bladedr-tetragon | wc -l)"`
 	return nil
 }
 
-// wrapSudo runs cmd as root: when a password is given, it is read once from real
+// wrapSudo runs cmd under sudo with a password: when one is given, it is read once from real
 // SSH stdin into a shell variable and piped to `sudo -S` from there, never folded
 // into the returned command text — the same reasoning as probeCommand's doc
 // comment: sshd hands that text to the remote shell as its argv, which any local
-// account can read off that process in `ps` for as long as it runs. Otherwise cmd
-// runs as-is (the SSH user is root or has passwordless sudo inside).
+// account can read off that process in `ps` for as long as it runs. Without a password
+// cmd is returned unchanged; callers go through asRoot, which decides how to escalate.
 func wrapSudo(pw, cmd string) (string, io.Reader) {
 	if pw == "" {
 		return cmd, nil
@@ -521,6 +586,20 @@ func wrapSudo(pw, cmd string) (string, io.Reader) {
 	script := `read -r PW
 printf '%s\n' "$PW" | sudo -S -p '' sh -c ` + shellArg(cmd)
 	return "sh -c " + shellArg(script), strings.NewReader(pw + "\n")
+}
+
+// asRoot runs cmd as root when the account can get there, the same way probeCommand
+// does for scans: root already, the stored sudo password, or passwordless sudo. An
+// account with none of these runs cmd as itself and gets the command's own refusal.
+func (t *SSHTransport) asRoot(sudoPW, cmd string) (string, io.Reader) {
+	if t.User == "root" {
+		return cmd, nil
+	}
+	if sudoPW != "" {
+		return wrapSudo(sudoPW, cmd)
+	}
+	quoted := shellArg(cmd)
+	return "if sudo -n -l sh >/dev/null 2>&1; then sudo -n sh -c " + quoted + "; else sh -c " + quoted + "; fi", nil
 }
 
 // shellArg single-quotes a string for safe use in a remote shell command.

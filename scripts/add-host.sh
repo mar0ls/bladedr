@@ -55,7 +55,7 @@ json.dump({"name":os.environ["U"]+"@"+os.environ["IP"],"username":os.environ["U"
 HID=$(IP="$IP" CRED="$CRED" python3 -c '
 import json,os,sys
 json.dump({"primary_ip":os.environ["IP"],"ssh_port":22,
-           "credential_id":os.environ["CRED"],"arch":"amd64"}, sys.stdout)' \
+           "credential_id":os.environ["CRED"]}, sys.stdout)' \
   | post /hosts | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
 
 echo "host registered: $HID  ($IP, $AUTH)"

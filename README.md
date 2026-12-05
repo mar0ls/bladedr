@@ -140,6 +140,7 @@ A case that fails on exactly one backend means that backend is wrong.
 | `BLADEDR_TLS_KEY` | – | PEM private key path (pairs with `BLADEDR_TLS_CERT`) |
 | `BLADEDR_SECURE_COOKIES` | `false` | force the `Secure` flag on session cookies (implied by TLS) |
 | `BLADEDR_TRUSTED_PROXY_CIDRS` | – | comma-separated proxy networks allowed to supply forwarding headers |
+| `BLADEDR_TRUSTED_ORIGINS` | – | extra browser origins allowed to send changes; only needed if a proxy rewrites `Host` |
 | `BLADEDR_LOG_FORMAT` | `text` | `json` for structured logs (log aggregators) |
 | `BLADEDR_LOG_LEVEL` | `info` | `debug` to include health/metrics scrapes and detail |
 | `BLADEDR_SCAN_WORKERS` | `4` | concurrent scan workers, range 1–128 |
@@ -161,9 +162,9 @@ install (Docker Compose or binaries + systemd), first steps, TLS, backups and up
 [docs/deployment.md](docs/deployment.md).**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.9 -keygen     # mint BLADEDR_NODE_KEY once, back it up
+docker run --rm mar0ls/bladedr:0.9.10 -keygen     # mint BLADEDR_NODE_KEY once, back it up
 docker run -p 127.0.0.1:8080:8080 \
-  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.9
+  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.10
 ```
 
 That is the whole agentless product: the image carries the probe for linux/amd64 and
@@ -472,9 +473,11 @@ policy referencing a kprobe symbol your kernel doesn't export takes the rest dow
 it. `deploy-sensor.sh` works around this by checking each non-syscall symbol against
 `/proc/kallsyms` on the target and setting aside the ones that won't load.
 
-Sensor findings are deduplicated by policy and calling binary, and their evidence
-describes that process (binary, arguments, parent); the policy's kprobe arguments are
-not recorded.
+A sensor finding records the process (binary, arguments, parent), the arguments the
+policy captured (`policy_args`) and, when one of them is a file or a remote endpoint,
+that as `target`. Findings are deduplicated by policy, calling binary and target. After
+100 distinct targets for one policy and binary the rest collapse into a single
+`(more targets)` finding until the sensor restarts.
 
 ## Auth and roles
 
@@ -516,7 +519,9 @@ curl -X POST :8080/api/v1/login \
 curl -H "Authorization: Bearer <token>" :8080/api/v1/hosts
 ```
 
-Cookies are `HttpOnly` + `SameSite=Lax`, and `Secure` once TLS is on. Failed logins
+Cookies are `HttpOnly` + `SameSite=Lax`, and `Secure` once TLS is on. Changes sent by a
+browser from another origin are refused, so a foreign page cannot act in an open session
+or sign someone in. Failed logins
 are rate-limited per source IP (a short lockout that backs off on repeated failures),
 so online password guessing is bounded. An unknown username still costs a full bcrypt
 verification, otherwise login timing would tell an attacker which accounts exist. Keep
@@ -577,7 +582,7 @@ CREDENTIAL_ID=$(curl -fsS -H "$AUTH" -H 'content-type: application/json' \
   python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 HOST_ID=$(curl -fsS -H "$AUTH" -H 'content-type: application/json' \
   -X POST :8080/api/v1/hosts \
-  -d "{\"primary_ip\":\"10.0.0.5\",\"ssh_port\":22,\"credential_id\":\"$CREDENTIAL_ID\",\"arch\":\"amd64\"}" |
+  -d "{\"primary_ip\":\"10.0.0.5\",\"ssh_port\":22,\"credential_id\":\"$CREDENTIAL_ID\"}" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 curl -H "$AUTH" -X POST ":8080/api/v1/hosts/$HOST_ID/scans"
 ```
