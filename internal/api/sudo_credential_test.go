@@ -92,7 +92,7 @@ func TestUIAddHostStoresSealedSudoPassword(t *testing.T) {
 }
 
 func TestUIEditHostSudoPasswordIsKeptAndChangedIndependently(t *testing.T) {
-	a, _, crypto := sealingAPI(t)
+	a, tokens, crypto := sealingAPI(t)
 	postForm(a.uiAddHost, "/ui/hosts", "", url.Values{
 		"primary_ip": {"192.0.2.12"}, "username": {"master"}, "auth_type": {"ssh_key"},
 		"secret": {"PEM"}, "sudo_password": {"first"},
@@ -107,14 +107,14 @@ func TestUIEditHostSudoPasswordIsKeptAndChangedIndependently(t *testing.T) {
 		return string(l), string(s)
 	}
 	// New login secret, sudo field blank: the stored sudo password must survive.
-	postForm(a.uiEditHost, "/ui/hosts/"+id+"/edit", id, url.Values{
+	postAs(a, tokens[store.RoleAdmin], "/ui/hosts/"+id+"/edit", url.Values{
 		"hostname": {"h"}, "username": {"master"}, "auth_type": {"ssh_key"}, "secret": {"PEM2"},
 	})
 	if l, s := open(); l != "PEM2" || s != "first" {
 		t.Fatalf("replacing the login secret lost the sudo password: login=%q sudo=%q", l, s)
 	}
 	// Only the sudo password: the login secret must survive.
-	postForm(a.uiEditHost, "/ui/hosts/"+id+"/edit", id, url.Values{
+	postAs(a, tokens[store.RoleAdmin], "/ui/hosts/"+id+"/edit", url.Values{
 		"hostname": {"h"}, "sudo_password": {"second"},
 	})
 	if l, s := open(); l != "PEM2" || s != "second" {

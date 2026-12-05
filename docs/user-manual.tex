@@ -567,7 +567,7 @@ Role & May \\
 \midrule
 \endhead
 viewer & Read, and manage the own password and MFA. \\
-operator & Also triage, scan, manage rules, hosts and sensors. May enter a new secret for a host, but not attach a stored credential through the API. \\
+operator & Also triage, scan, manage rules, hosts and sensors. May enter new secrets for a host, but not attach a stored credential, or redirect one by changing its port or replacing only the login. \\
 admin & Everything, including users, credentials, response decisions, export targets, retention, audit and risk exports. \\
 \bottomrule
 \end{longtable}
@@ -663,6 +663,8 @@ Scan fails on locking & \code{flock} is missing or another scan holds the lock. 
 \code{staging dir ... has unsafe mode} & Someone else controls \code{/tmp/.bladedr}. Inspect it before removing it. \\
 Every request answers 403 after sign-in & The password must be changed first. \\
 Credential creation answers 503 & No node key is configured. \\
+\code{host key mismatch} & The host presents a different SSH key than the pinned one. After a legitimate rebuild, enter the secret again on the host's edit page in the console; this pins the new key on the next scan. Otherwise investigate. \\
+Disabling the sensor reports an error & The credential is revoked, but Tetragon may still run. Fix SSH access and disable again, or remove the \code{bladedr-tetragon} container and the \code{bladedr-sensor} unit on the host. \\
 Container unhealthy with TLS enabled & The built-in healthcheck uses HTTP; use the TLS compose file. \\
 Risk model not trained & Record at least one confirmed and one false-positive verdict. \\
 \bottomrule

@@ -187,3 +187,23 @@ func TestPartialScanRecordsWhatCouldNotBeCollected(t *testing.T) {
 		t.Fatalf("a partial scan must say why: error = %q, want %q", sc.Error, want)
 	}
 }
+
+// Reporting success while Tetragon keeps running privileged on the host is worse than
+// an error: the credential is still revoked and the host still returns to scan_only.
+func TestDisableSensorReportsATeardownThatDidNotHappen(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+	host := &store.Host{Hostname: "h", Mode: "scan_plus_sensor"}
+	_ = st.CreateHost(ctx, host)
+	r := &Runner{Store: st, NewSensorTransport: func(*store.Host) (*SSHTransport, string, error) {
+		return nil, "", errors.New("host key mismatch")
+	}}
+
+	err := r.DisableSensor(ctx, host)
+	if err == nil || !strings.Contains(err.Error(), "host key mismatch") {
+		t.Fatalf("err = %v, want the teardown failure", err)
+	}
+	if got, _ := st.GetHost(ctx, host.ID); got.Mode != "scan_only" {
+		t.Fatalf("host mode = %q, want scan_only", got.Mode)
+	}
+}

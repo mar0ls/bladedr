@@ -301,6 +301,17 @@ func (a *API) uiEditHost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !isAdmin(r) && h.CredentialID != "" {
+		old, err := a.Store.GetCredential(r.Context(), h.CredentialID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if msg := redirectsStoredSecret(h, old, r); msg != "" {
+			http.Error(w, msg, http.StatusForbidden)
+			return
+		}
+	}
 	h.Hostname = strings.TrimSpace(r.FormValue("hostname"))
 	if m := r.FormValue("mode"); m == store.ModeScanOnly || m == store.ModeScanPlusSensor {
 		h.Mode = m
@@ -380,6 +391,21 @@ func (a *API) uiEditHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/ui/hosts", http.StatusSeeOther)
+}
+
+// redirectsStoredSecret reports why a host edit would send a secret the editor did not
+// supply somewhere new: to another port, or past a pinned key the edit discards.
+func redirectsStoredSecret(h *store.Host, old *store.Credential, r *http.Request) string {
+	newLogin := strings.TrimSpace(r.FormValue("secret")) != ""
+	keepsSudo := len(old.SudoSecretEnc) > 0 && r.FormValue("sudo_password") == ""
+	if newLogin && keepsSudo {
+		return "enter the sudo password too, or ask an administrator: replacing the login re-pins the host key"
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(r.FormValue("ssh_port")))
+	if err == nil && port > 0 && port != h.SSHPort && !newLogin {
+		return "only an administrator may change the port while keeping the stored credential"
+	}
+	return ""
 }
 
 type schedRow struct {

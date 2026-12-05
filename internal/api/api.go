@@ -257,6 +257,11 @@ func (a *API) patchHost(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid ssh_port")
 			return
 		}
+		// Moving the port moves where an attached secret is sent.
+		if *in.SSHPort != h.SSHPort && h.CredentialID != "" && !isAdmin(r) {
+			writeError(w, http.StatusForbidden, "only an administrator may change the port of a host with a stored credential")
+			return
+		}
 		h.SSHPort = *in.SSHPort
 	}
 	if in.CredentialID != nil {
@@ -352,11 +357,16 @@ func (a *API) deleteHost(w http.ResponseWriter, r *http.Request) {
 // A scan sends the secret to whatever answers at the host's address, so choosing both
 // is equivalent to reading it.
 func mayBindCredential(w http.ResponseWriter, r *http.Request) bool {
-	if u := currentUser(r); u != nil && u.Role == store.RoleAdmin {
+	if isAdmin(r) {
 		return true
 	}
 	writeError(w, http.StatusForbidden, "only an administrator may attach a stored credential to a host")
 	return false
+}
+
+func isAdmin(r *http.Request) bool {
+	u := currentUser(r)
+	return u != nil && u.Role == store.RoleAdmin
 }
 
 // --- scans ---

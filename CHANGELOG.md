@@ -9,7 +9,9 @@ versions follow [SemVer](https://semver.org).
 
 - An operator could add a host at any address with a stored credential's id, and the
   next scan sent that secret there. Attaching a stored credential through the API now
-  requires an administrator.
+  requires an administrator, and an operator can no longer move the port of a host
+  that has a stored credential, or replace its login while keeping the stored sudo
+  password.
 - `isolate_host` filtered only input and output, so containers on an isolated host
   kept their network, including connections already open. Forwarded traffic is now
   dropped. Check hosts isolated by an earlier version that run containers.
@@ -20,6 +22,8 @@ versions follow [SemVer](https://semver.org).
 
 - `isolate_host` blocked DHCP renewal, so a leased host would eventually lose its
   address. DHCP and IPv6 neighbour discovery are now allowed.
+- Disabling the eBPF sensor reported success when the host could not be reached,
+  leaving Tetragon running. It still revokes the credential, and now returns the error.
 - Response action errors no longer include the `sudo` password prompt.
 - `PATCH /api/v1/hosts/{id}` answered 200 and changed nothing for `credential_id`
   and `ssh_port`. Both are now applied, and unknown fields are rejected with 400.
