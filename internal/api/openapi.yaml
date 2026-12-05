@@ -105,7 +105,7 @@ paths:
       responses: {'200': {description: Batch accepted}, '413': {$ref: '#/components/responses/Error'}}
   /api/v1/credentials:
     get: {operationId: listCredentials, responses: {'200': {description: Credential metadata}}}
-    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key, password, ssh_agent), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
+    post: {operationId: createCredential, description: 'Body fields: name, username, auth_type (ssh_key or password; ssh_agent is rejected), secret (write-only), and optional sudo_password (write-only; sealed like the secret and used to run the probe and sensor deployment under sudo). Neither secret is ever returned.', requestBody: {$ref: '#/components/requestBodies/JSON'}, responses: {'201': {description: Credential created}}}
   /api/v1/credentials/{id}:
     parameters: [{$ref: '#/components/parameters/Id'}]
     delete: {operationId: deleteCredential, responses: {'204': {description: Credential deleted}}}

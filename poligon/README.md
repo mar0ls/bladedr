@@ -61,6 +61,13 @@ vendor default, because flagging it there is noise. Debian and Ubuntu ship `1`, 
 same plant is a genuine weakening and the rule fires. A single-distro run would either
 never exercise that path or report a permanent false MISS.
 
+A full run on a real host (`--target root@host --disposable`) needs what the image in
+`poligon/Dockerfile` provides, or those techniques report a plant failure or a MISS: the
+`svc-metrics` and `deploy` accounts, `/usr/lib/python3.11/site-packages`, and an
+executable `/run` (Ubuntu mounts it `noexec`). `docker-socket` refuses to run where a
+real Docker socket exists. With those in place every attack scenario that ran on Ubuntu
+24.04 fired its rule.
+
 ## How it works
 
 For each technique in `manifest.yaml`, the orchestrator (`cmd/bladedr-lab`):

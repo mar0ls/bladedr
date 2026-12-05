@@ -161,9 +161,9 @@ install (Docker Compose or binaries + systemd), first steps, TLS, backups and up
 [docs/deployment.md](docs/deployment.md).**
 
 ```sh
-docker run --rm mar0ls/bladedr:0.9.8 -keygen     # mint BLADEDR_NODE_KEY once, back it up
+docker run --rm mar0ls/bladedr:0.9.9 -keygen     # mint BLADEDR_NODE_KEY once, back it up
 docker run -p 127.0.0.1:8080:8080 \
-  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.8
+  -e BLADEDR_DATABASE_URL=postgres://… -e BLADEDR_NODE_KEY=… mar0ls/bladedr:0.9.9
 ```
 
 That is the whole agentless product: the image carries the probe for linux/amd64 and
@@ -471,6 +471,10 @@ Tetragon validates the whole bundle at load and aborts on any single failure, so
 policy referencing a kprobe symbol your kernel doesn't export takes the rest down with
 it. `deploy-sensor.sh` works around this by checking each non-syscall symbol against
 `/proc/kallsyms` on the target and setting aside the ones that won't load.
+
+Sensor findings are deduplicated by policy and calling binary, and their evidence
+describes that process (binary, arguments, parent); the policy's kprobe arguments are
+not recorded.
 
 ## Auth and roles
 

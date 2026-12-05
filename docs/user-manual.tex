@@ -17,7 +17,7 @@
 \usepackage{titlesec}
 \usepackage[hidelinks,bookmarksnumbered]{hyperref}
 
-\newcommand{\bversion}{0.9.8}
+\newcommand{\bversion}{0.9.9}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 
@@ -135,9 +135,9 @@ server, and your own Tetragon policies.
 \begin{lstlisting}[language=bash]
 mkdir -p /opt/bladedr && cd /opt/bladedr
 curl -fsSLo compose.yml \
-  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.8/docs/compose.example.yml
+  https://raw.githubusercontent.com/mar0ls/bladedr/v0.9.9/docs/compose.example.yml
 
-docker run --rm mar0ls/bladedr:0.9.8 -keygen   # prints BLADEDR_NODE_KEY
+docker run --rm mar0ls/bladedr:0.9.9 -keygen   # prints BLADEDR_NODE_KEY
 
 cat > .env <<EOF
 BLADEDR_NODE_KEY=<the private key printed above>
@@ -178,8 +178,9 @@ BLADEDR_PROBE_LINUX_AMD64=/usr/local/lib/bladedr/bladedr-probe.linux-amd64
 BLADEDR_PROBE_LINUX_ARM64=/usr/local/lib/bladedr/bladedr-probe.linux-arm64
 \end{lstlisting}
 
-The complete unit file and the step-by-step commands are in
-\code{docs/deployment.md}.
+The database file for a single machine, the complete unit file and the step-by-step
+commands are in \code{docs/deployment.md}. \code{compose.example.yml} cannot serve as
+the database for this setup: it publishes no database port.
 
 \section{The node key}
 
@@ -504,6 +505,9 @@ bladectl responses reject --reason "wrong host" <action-id>
 bladectl responses status <action-id>
 \end{lstlisting}
 
+Isolation is containment of a host, not protection against someone who already has root
+on it. It cuts connections that were open before, including those of containers.
+
 For \code{isolate_host} the control plane address must be a literal IP, given as a
 parameter or through \code{BLADEDR_SERVER_URL}. With only one administrator,
 \path{BLADEDR_RESPONSE_ALLOW_SELF_APPROVAL=true} removes the second-person check;
@@ -531,6 +535,12 @@ BLADEDR_POLICY_DIR=./policies \
 Each host gets its own ingest token; the server stores only a digest of it.
 Tetragon refuses the whole set if one policy fails to load, for example because
 the kernel does not export a referenced symbol.
+
+Sensor findings are deduplicated by policy and by the binary of the process that
+triggered it; the evidence shows that process (binary, arguments, parent) for the
+latest hit, not the policy's own arguments. A policy on execution from \code{/tmp},
+for example, names the caller, such as a shell. Events collected while the server is
+unreachable are delivered when it returns.
 
 % ---------------------------------------------------------------------------
 \chapter{Exporting findings}
@@ -632,6 +642,11 @@ Back up, then replace the image tag in \code{compose.yml} and run
 \code{docker compose pull && docker compose up -d}. With binaries, replace the
 server and both probes together. Migrations run at startup and cannot be rolled
 back. Afterwards check \code{/readyz} and run one scan.
+
+\textbf{Coming from 0.9.8 or earlier.} \code{isolate_host} did not cut containers
+off. If a host running containers is isolated, approve \code{restore_network} and
+\code{isolate_host} again. Automation using an operator account can no longer attach
+stored credentials.
 
 \textbf{Coming from 0.9.7.} That version recorded every verdict from the Findings
 page as blind. If analysts also used the Risk queue, empty the agreement sample
